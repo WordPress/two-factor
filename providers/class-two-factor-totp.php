@@ -263,7 +263,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 		$user = get_user_by( 'id', $request['user_id'] );
 
 		if ( ! $user ) {
-			return new WP_Error( 'invalid_user', __( 'Invalid user.', 'two-factor' ), array( 'status' => 404 ) );
+			return new WP_Error( 'rest_user_invalid_id', __( 'Invalid user ID.', 'two-factor' ), array( 'status' => 404 ) );
 		}
 
 		ob_start();

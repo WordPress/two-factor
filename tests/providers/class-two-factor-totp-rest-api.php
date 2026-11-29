@@ -589,7 +589,7 @@ class Tests_Two_Factor_Totp_REST_API extends WP_Test_REST_TestCase {
 
 		$response = rest_do_request( $this->begin_request( PHP_INT_MAX ) );
 
-		$this->assertErrorResponse( 'invalid_user', $response, 404 );
+		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
 	}
 
 	/**

@@ -133,9 +133,13 @@
 		'.totp-submit',
 		function( e ) {
 			var key = $( '#two-factor-totp-key' ).val(),
-				code = $( '#two-factor-totp-authcode' ).val();
+				code = $( '#two-factor-totp-authcode' ).val(),
+				$cancel = $options.find( '.cancel-totp-setup' );
 
 			e.preventDefault();
+
+			// The server may save this secret before answering, so it can not be cancelled now.
+			$cancel.prop( 'disabled', true );
 
 			wp.apiRequest( {
 				method: 'POST',
@@ -148,6 +152,10 @@
 				}
 			} )
 				.fail( function( response, status ) {
+					// Only a 4xx tells us nothing was saved. Otherwise a page reload shows the real state.
+					if ( response.status >= 400 && response.status < 500 ) {
+						$cancel.prop( 'disabled', false );
+					}
 					showError( response, status, $( '.totp-submit' ) );
 					$( '#two-factor-totp-authcode' ).val( '' );
 				} )
