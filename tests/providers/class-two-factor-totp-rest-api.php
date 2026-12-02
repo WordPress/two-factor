@@ -349,6 +349,41 @@ class Tests_Two_Factor_Totp_REST_API extends WP_Test_REST_TestCase {
 	}
 
 	/**
+	 * Verify that TOTP setup still flags the session when TOTP was already enabled
+	 * but had no key, so the saved key gives the user their first factor.
+	 *
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 * @covers Two_Factor_Core::maybe_mark_current_session_two_factor
+	 */
+	public function test_user_two_factor_rest_setup_marks_session_when_totp_enabled_without_key() {
+		$this->set_up_session_for_user( self::$admin_id );
+
+		update_user_meta( self::$admin_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp' ) );
+
+		$this->assertFalse( Two_Factor_Core::is_user_using_two_factor( self::$admin_id ) );
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+
+		$key  = self::$provider->generate_key();
+		$code = self::$provider->calc_totp( $key );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'key'             => $key,
+				'code'            => $code,
+				'enable_provider' => true,
+			)
+		);
+
+		$response = rest_do_request( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertNotFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
+
+	/**
 	 * Verify secret deletion via REST API.
 	 *
 	 * @covers Two_Factor_Totp::rest_delete_totp
