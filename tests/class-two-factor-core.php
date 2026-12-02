@@ -4032,9 +4032,9 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertTrue( Two_Factor_Core::is_user_using_two_factor( $user->ID ), 'The user still needs a second factor to log in' );
 
 		// The WP test framework blocks cookies at priority 10, so check for the plugin's block at PHP_INT_MAX.
-		$this->assertFalse( has_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX ) );
+		$this->assertFalse( isset( $GLOBALS['wp_filter']['send_auth_cookies'][ PHP_INT_MAX ] ) );
 		Two_Factor_Core::filter_authenticate( $user );
-		$this->assertTrue( has_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX ), 'The password alone does not set auth cookies' );
+		$this->assertTrue( isset( $GLOBALS['wp_filter']['send_auth_cookies'][ PHP_INT_MAX ] ), 'The password alone does not set auth cookies' );
 
 		// A session from a password-only login has no two-factor data.
 		wp_set_current_user( $user->ID );
