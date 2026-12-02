@@ -819,7 +819,8 @@ class Two_Factor_Core {
 			);
 		}
 
-		if ( in_array( 'Two_Factor_Backup_Codes', $enabled_providers, true ) ) {
+		// Only blame the recovery codes when they are the sole enabled method, since another unusable method would be hidden otherwise.
+		if ( array( 'Two_Factor_Backup_Codes' ) === array_values( $enabled_providers ) ) {
 			$message = __( 'Error: You have used all of your recovery codes. Please ask a site administrator to generate new ones.', 'two-factor' );
 		} else {
 			$labels = array();
@@ -2660,6 +2661,34 @@ class Two_Factor_Core {
 	}
 
 	/**
+	 * Get the profile screen error for a user whose enabled methods can't be used.
+	 *
+	 * The login screens tell the user to ask an administrator, which is wrong for an administrator
+	 * viewing another user, and for a user whose session is still allowed to change their settings.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_Error $error Error returned by get_available_providers_for_user().
+	 * @param WP_User  $user  The user whose profile is displayed.
+	 * @return WP_Error
+	 */
+	private static function get_unusable_methods_profile_error( WP_Error $error, $user ) {
+		if ( 'no_usable_2fa_methods' !== $error->get_error_code() ) {
+			return $error;
+		}
+
+		if ( get_current_user_id() !== $user->ID ) {
+			$message = __( 'Error: None of this user\'s two-factor methods can be used. Set them up again below to restore access.', 'two-factor' );
+		} elseif ( self::current_user_can_update_two_factor_options( 'save' ) ) {
+			$message = __( 'Error: None of your two-factor methods can be used. Set them up again below, or ask a site administrator for help.', 'two-factor' );
+		} else {
+			return $error;
+		}
+
+		return new WP_Error( $error->get_error_code(), $message, $error->get_error_data() );
+	}
+
+	/**
 	 * Add user profile fields.
 	 *
 	 * This executes during the `show_user_profile` & `edit_user_profile` actions.
@@ -2676,9 +2705,9 @@ class Two_Factor_Core {
 		$available_providers_or_error = self::get_available_providers_for_user( $user );
 
 		if ( is_wp_error( $available_providers_or_error ) ) {
-			// None of the user's methods can be used and there's no fallback. Surface the admin-contact
-			// message on their own profile screen (where they can act on it) rather than crashing.
-			self::add_error( $available_providers_or_error );
+			// None of the user's methods can be used and there's no fallback. Surface a message on the
+			// profile screen rather than crashing.
+			self::add_error( self::get_unusable_methods_profile_error( $available_providers_or_error, $user ) );
 			$enabled_providers = array();
 		} else {
 			$enabled_providers = array_keys( $available_providers_or_error );

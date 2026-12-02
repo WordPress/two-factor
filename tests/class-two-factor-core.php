@@ -4113,6 +4113,63 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Ensure the lockout message doesn't blame the recovery codes when another enabled method is unusable too.
+	 *
+	 * @covers Two_Factor_Core::get_available_providers_for_user
+	 */
+	public function test_get_available_providers_for_user_fails_closed_names_every_unusable_method() {
+		$user = self::factory()->user->create_and_get();
+
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+
+		try {
+			$result = Two_Factor_Core::get_available_providers_for_user( $user->ID );
+
+			$this->assertInstanceOf( WP_Error::class, $result );
+			$this->assertSame( 'Error: Your two-factor methods (Authenticator App, Recovery Codes) are not set up. Please ask a site administrator to reset them.', $result->get_error_message() );
+		} finally {
+			delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+		}
+	}
+
+	/**
+	 * Ensure the profile screen only tells users to ask an administrator when that is the only option.
+	 *
+	 * @covers Two_Factor_Core::user_two_factor_options
+	 */
+	public function test_user_two_factor_options_contextualizes_unusable_methods_error() {
+		$user  = self::factory()->user->create_and_get();
+		$admin = self::factory()->user->create_and_get( array( 'role' => 'administrator' ) );
+
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Backup_Codes' ) );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+
+		try {
+			// An administrator viewing another user is not told to ask an administrator.
+			wp_set_current_user( $admin->ID );
+			$output = $this->render_user_two_factor_options( $user );
+			$this->assertStringContainsString( 'Set them up again below to restore access.', $output );
+			$this->assertStringNotContainsString( 'ask a site administrator', $output );
+
+			// A user without a validated session can't change settings, so the administrator message stays.
+			wp_set_current_user( $user->ID );
+			wp_set_auth_cookie( $user->ID );
+			$output = $this->render_user_two_factor_options( $user );
+			$this->assertStringContainsString( 'Please ask a site administrator to generate new ones.', $output );
+
+			// A validated session can still set methods up again.
+			$this->assertTrue( Two_Factor_Core::maybe_mark_current_session_two_factor( $user->ID, 'Two_Factor_Backup_Codes' ) );
+			$output = $this->render_user_two_factor_options( $user );
+			$this->assertStringContainsString( 'Set them up again below, or ask a site administrator for help.', $output );
+			$this->assertStringNotContainsString( 'used all of your recovery codes', $output );
+		} finally {
+			delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+			$this->reset_profile_errors();
+		}
+	}
+
+	/**
 	 * Ensure the fallback filter is told why it runs, and that its return value is used.
 	 *
 	 * @covers Two_Factor_Core::get_available_providers_for_user
