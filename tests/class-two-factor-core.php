@@ -4271,6 +4271,92 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Get a user ID that does not belong to any user.
+	 *
+	 * @return int
+	 */
+	private function get_missing_user_id() {
+		global $wpdb;
+
+		$max_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->users}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPressVIPMinimum.Variables.RestrictedVariables.user_meta__wpdb__users
+		$id     = $max_id + 1000;
+
+		$this->assertFalse( get_user_by( 'id', $id ) );
+
+		return $id;
+	}
+
+	/**
+	 * Verify that a caller without the capability gets a plain `false` for a
+	 * missing user ID, identical to the response for an existing user, so the
+	 * helper cannot be used to probe which user IDs exist.
+	 *
+	 * This locks in the capability-before-existence check order.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_rest_api_check_edit_capability_and_user_exists_does_not_reveal_missing_users() {
+		$subscriber = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		$other_user = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		$missing_id = $this->get_missing_user_id();
+
+		wp_set_current_user( $subscriber->ID );
+
+		$missing_result  = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $missing_id );
+		$existing_result = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $other_user->ID );
+
+		$this->assertNotWPError( $missing_result, 'A missing user ID must not produce a not-found error for an unauthorized caller.' );
+		$this->assertFalse( $missing_result );
+		$this->assertSame( $existing_result, $missing_result, 'Missing and existing user IDs are indistinguishable to an unauthorized caller.' );
+
+		// The full REST permission check inherits the same behavior.
+		$this->assertFalse( Two_Factor_Core::rest_api_can_edit_user_and_update_two_factor_options( $missing_id ) );
+	}
+
+	/**
+	 * Verify that a caller who can edit users gets a 404 not-found error for a
+	 * missing user ID.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_rest_api_check_edit_capability_and_user_exists_reports_missing_user_to_admin() {
+		$admin = self::factory()->user->create_and_get( array( 'role' => 'administrator' ) );
+
+		// On multisite, `edit_users` is reserved for network super admins.
+		if ( is_multisite() ) {
+			grant_super_admin( $admin->ID );
+		}
+
+		wp_set_current_user( $admin->ID );
+
+		$result = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $this->get_missing_user_id() );
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'rest_user_invalid_id', $result->get_error_code() );
+		$this->assertSame( array( 'status' => 404 ), $result->get_error_data() );
+	}
+
+	/**
+	 * Verify that the helper allows editing an existing user the caller can edit,
+	 * without applying the `two_factor_rest_api_can_edit_user` filter.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_rest_api_check_edit_capability_and_user_exists_allows_existing_user_without_filter() {
+		$user = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		wp_set_current_user( $user->ID );
+
+		add_filter( 'two_factor_rest_api_can_edit_user', '__return_false' );
+		$result = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $user->ID );
+		remove_filter( 'two_factor_rest_api_can_edit_user', '__return_false' );
+
+		$this->assertTrue( $result );
+	}
+
+	/**
 	 * Verify filter_manage_users_columns() adds the two-factor column.
 	 *
 	 * @covers Two_Factor_Core::filter_manage_users_columns

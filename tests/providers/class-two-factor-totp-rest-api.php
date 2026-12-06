@@ -462,4 +462,159 @@ class Tests_Two_Factor_Totp_REST_API extends WP_Test_REST_TestCase {
 			'Secret has not been deleted'
 		);
 	}
+
+	/**
+	 * Get a user ID that does not belong to any user.
+	 *
+	 * @return int
+	 */
+	private function get_missing_user_id() {
+		global $wpdb;
+
+		$max_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->users}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPressVIPMinimum.Variables.RestrictedVariables.user_meta__wpdb__users
+		$id     = $max_id + 1000;
+
+		$this->assertFalse( get_user_by( 'id', $id ) );
+
+		return $id;
+	}
+
+	/**
+	 * Get a user ID that belonged to a user who has since been deleted.
+	 *
+	 * @return int
+	 */
+	private function get_deleted_user_id() {
+		$user_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+
+		$this->assertTrue( self::delete_user( $user_id ) );
+		$this->assertFalse( get_user_by( 'id', $user_id ) );
+
+		return $user_id;
+	}
+
+	/**
+	 * Assert that no user meta rows exist for a user ID.
+	 *
+	 * Queries the table directly to bypass the object cache.
+	 *
+	 * @param int $user_id User ID.
+	 */
+	private function assert_no_user_meta_rows( $user_id ) {
+		global $wpdb;
+
+		$meta_rows = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare( "SELECT meta_key FROM {$wpdb->usermeta} WHERE user_id = %d", $user_id )
+		);
+
+		$this->assertSame( array(), $meta_rows, 'No user meta was written for the missing user.' );
+		$this->assertSame( '', get_user_meta( $user_id, Two_Factor_Totp::SECRET_META_KEY, true ) );
+		$this->assertSame( '', get_user_meta( $user_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true ) );
+	}
+
+	/**
+	 * Send a valid TOTP setup request for a user ID as an administrator.
+	 *
+	 * The key and code are valid, so the request would write TOTP meta if the
+	 * permission callback let it through.
+	 *
+	 * @param int $user_id Target user ID.
+	 * @return WP_REST_Response
+	 */
+	private function request_totp_setup_for( $user_id ) {
+		wp_set_current_user( self::$admin_id );
+
+		$key = self::$provider->generate_key();
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => $user_id,
+				'key'             => $key,
+				'code'            => self::$provider->calc_totp( $key ),
+				'enable_provider' => true,
+			)
+		);
+
+		return rest_do_request( $request );
+	}
+
+	/**
+	 * Send a TOTP delete request for a user ID as an administrator.
+	 *
+	 * @param int $user_id Target user ID.
+	 * @return WP_REST_Response
+	 */
+	private function request_totp_delete_for( $user_id ) {
+		wp_set_current_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'DELETE', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id' => $user_id,
+			)
+		);
+
+		return rest_do_request( $request );
+	}
+
+	/**
+	 * TOTP cannot be set up for a user ID that does not exist.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 */
+	public function test_setup_totp_rejects_nonexistent_user_without_writing_meta() {
+		$user_id  = $this->get_missing_user_id();
+		$response = $this->request_totp_setup_for( $user_id );
+
+		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
+		$this->assert_no_user_meta_rows( $user_id );
+	}
+
+	/**
+	 * TOTP cannot be deleted for a user ID that does not exist.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 * @covers Two_Factor_Totp::rest_delete_totp
+	 */
+	public function test_delete_totp_rejects_nonexistent_user() {
+		$user_id  = $this->get_missing_user_id();
+		$response = $this->request_totp_delete_for( $user_id );
+
+		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
+		$this->assert_no_user_meta_rows( $user_id );
+	}
+
+	/**
+	 * TOTP cannot be set up for a user that has been deleted.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 */
+	public function test_setup_totp_rejects_deleted_user_without_writing_meta() {
+		$user_id  = $this->get_deleted_user_id();
+		$response = $this->request_totp_setup_for( $user_id );
+
+		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
+		$this->assert_no_user_meta_rows( $user_id );
+	}
+
+	/**
+	 * TOTP cannot be deleted for a user that has been deleted.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 * @covers Two_Factor_Totp::rest_delete_totp
+	 */
+	public function test_delete_totp_rejects_deleted_user() {
+		$user_id  = $this->get_deleted_user_id();
+		$response = $this->request_totp_delete_for( $user_id );
+
+		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
+		$this->assert_no_user_meta_rows( $user_id );
+	}
 }

@@ -1814,6 +1814,44 @@ class Two_Factor_Core {
 	}
 
 	/**
+	 * Check that the current user has the `edit_user` capability for a user ID,
+	 * and that the user ID belongs to an existing user.
+	 *
+	 * This is a narrow building block, not a full REST permission check. It
+	 * intentionally does NOT perform the two-factor revalidation check and does
+	 * NOT apply the `two_factor_rest_api_can_edit_user` filter; both are layered
+	 * on top by rest_api_can_edit_user_and_update_two_factor_options(), which is
+	 * what REST routes should use as their permission callback. Keeping this
+	 * helper free of the filter means the filter still runs exactly once, and
+	 * only for real users, with its documented `( true, $user_id )` contract.
+	 *
+	 * The capability is checked before existence on purpose: a caller without
+	 * `edit_user` receives the same `false` for every ID, so they cannot probe
+	 * which user IDs exist. Only callers who could edit the user learn that the
+	 * ID is invalid (404). Do not swap the order of these checks.
+	 *
+	 * @since 0.18.0
+	 * @internal
+	 *
+	 * @param int $user_id The user ID being accessed.
+	 *
+	 * @return bool|\WP_Error True if the user exists and can be edited, false if
+	 *                        the current user lacks the capability, or a WP_Error
+	 *                        with a 404 status if the user does not exist.
+	 */
+	public static function rest_api_check_edit_capability_and_user_exists( $user_id ) {
+		if ( ! current_user_can( 'edit_user', $user_id ) ) {
+			return false;
+		}
+
+		if ( ! self::fetch_user( $user_id ) ) {
+			return new WP_Error( 'rest_user_invalid_id', __( 'Invalid user ID.', 'two-factor' ), array( 'status' => 404 ) );
+		}
+
+		return true;
+	}
+
+	/**
 	 * Validate that the current user can edit the specified user. If two-factor is required by the account, also verify that it's within the revalidation grace period.
 	 *
 	 * @since 0.9.0
@@ -1822,8 +1860,9 @@ class Two_Factor_Core {
 	 * @return bool|\WP_Error
 	 */
 	public static function rest_api_can_edit_user_and_update_two_factor_options( $user_id ) {
-		if ( ! current_user_can( 'edit_user', $user_id ) ) {
-			return false;
+		$can_edit = self::rest_api_check_edit_capability_and_user_exists( $user_id );
+		if ( true !== $can_edit ) {
+			return $can_edit;
 		}
 
 		if ( ! self::current_user_can_update_two_factor_options( 'save' ) ) {
