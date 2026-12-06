@@ -241,7 +241,7 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 	 * invalid target never reaches provider generation logic.
 	 *
 	 * @ticket 937
-	 * @covers Two_Factor_Core::rest_api_can_edit_user
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
 	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
 	 */
 	public function test_generate_codes_rejects_nonexistent_user_without_codes_or_mutation() {
@@ -263,7 +263,7 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 	 * A nonexistent user cannot enable recovery codes during generation.
 	 *
 	 * @ticket 937
-	 * @covers Two_Factor_Core::rest_api_can_edit_user
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
 	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
 	 */
 	public function test_generate_and_enable_codes_rejects_nonexistent_user_consistently() {
@@ -284,5 +284,47 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 		$this->assertArrayNotHasKey( 'codes', $data );
 		$this->assertArrayNotHasKey( 'download_link', $data );
 		$this->assertSame( $before, get_user_meta( 0 ) );
+	}
+
+	/**
+	 * Recovery codes cannot be generated for a user that has been deleted.
+	 *
+	 * Uses the ID of a real user that existed and was then deleted, so the
+	 * request targets an ID that once had user meta rows.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_generate_codes_rejects_deleted_user_without_writing_meta() {
+		global $wpdb;
+
+		$deleted_user_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		$this->assertTrue( self::delete_user( $deleted_user_id ) );
+		$this->assertFalse( get_user_by( 'id', $deleted_user_id ) );
+
+		wp_set_current_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => $deleted_user_id,
+				'enable_provider' => true,
+			)
+		);
+		$response = rest_do_request( $request );
+		$data     = $response->get_data();
+
+		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
+		$this->assertArrayNotHasKey( 'codes', $data );
+		$this->assertArrayNotHasKey( 'download_link', $data );
+
+		// Query the table directly to bypass the object cache.
+		$meta_rows = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare( "SELECT meta_key FROM {$wpdb->usermeta} WHERE user_id = %d", $deleted_user_id )
+		);
+
+		$this->assertSame( array(), $meta_rows, 'No user meta was written for the deleted user.' );
+		$this->assertSame( '', get_user_meta( $deleted_user_id, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY, true ) );
 	}
 }
