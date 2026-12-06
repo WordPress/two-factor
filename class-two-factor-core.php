@@ -1826,7 +1826,7 @@ class Two_Factor_Core {
 	 * which user IDs exist. Only callers who could edit the user learn that the
 	 * ID is invalid (404). Do not swap the order of these checks.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 * @internal
 	 *
 	 * @param int $user_id The user ID being accessed.

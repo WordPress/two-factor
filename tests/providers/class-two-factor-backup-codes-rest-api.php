@@ -246,7 +246,7 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 	 */
 	public function test_generate_codes_rejects_nonexistent_user_without_codes_or_mutation() {
 		wp_set_current_user( self::$admin_id );
-		$before = get_user_meta( 0 );
+		$before = $this->get_user_meta_rows( 0 );
 
 		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
 		$request->set_body_params( array( 'user_id' => 0 ) );
@@ -256,7 +256,7 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
 		$this->assertArrayNotHasKey( 'codes', $data );
 		$this->assertArrayNotHasKey( 'download_link', $data );
-		$this->assertSame( $before, get_user_meta( 0 ) );
+		$this->assertSame( $before, $this->get_user_meta_rows( 0 ), 'No user meta was written for user ID 0.' );
 	}
 
 	/**
@@ -268,7 +268,7 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 	 */
 	public function test_generate_and_enable_codes_rejects_nonexistent_user_consistently() {
 		wp_set_current_user( self::$admin_id );
-		$before = get_user_meta( 0 );
+		$before = $this->get_user_meta_rows( 0 );
 
 		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
 		$request->set_body_params(
@@ -283,7 +283,7 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 		$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
 		$this->assertArrayNotHasKey( 'codes', $data );
 		$this->assertArrayNotHasKey( 'download_link', $data );
-		$this->assertSame( $before, get_user_meta( 0 ) );
+		$this->assertSame( $before, $this->get_user_meta_rows( 0 ), 'No user meta was written for user ID 0.' );
 	}
 
 	/**
@@ -326,5 +326,23 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 
 		$this->assertSame( array(), $meta_rows, 'No user meta was written for the deleted user.' );
 		$this->assertSame( '', get_user_meta( $deleted_user_id, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY, true ) );
+	}
+
+	/**
+	 * Read user meta rows straight from the database.
+	 *
+	 * For user ID 0, get_user_meta() returns false without querying,
+	 * so it cannot prove that nothing was written for that ID.
+	 *
+	 * @param int $user_id User ID.
+	 * @return array Meta rows as `meta_key => meta_value` pairs.
+	 */
+	private function get_user_meta_rows( $user_id ) {
+		global $wpdb;
+
+		return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare( "SELECT meta_key, meta_value FROM {$wpdb->usermeta} WHERE user_id = %d ORDER BY umeta_id", $user_id ),
+			ARRAY_A
+		);
 	}
 }
