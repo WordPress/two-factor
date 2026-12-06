@@ -127,6 +127,14 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 		$enabled_providers = Two_Factor_Core::get_enabled_providers_for_user( $user );
 		$primary           = Two_Factor_Core::get_primary_provider_for_user( $user->ID );
 
+		// A WP_Error means two-factor is required but none of the user's methods can be used.
+		$primary_key = '';
+		if ( is_wp_error( $primary ) ) {
+			WP_CLI::warning( $primary->get_error_message() );
+		} elseif ( $primary ) {
+			$primary_key = $primary->get_key();
+		}
+
 		$backup_codes_remaining = 0;
 		if ( class_exists( 'Two_Factor_Backup_Codes' ) ) {
 			$backup_codes_remaining = Two_Factor_Backup_Codes::codes_remaining_for_user( $user );
@@ -137,7 +145,7 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 				'user_id'                => $user->ID,
 				'user_login'             => $user->user_login,
 				'using_2fa'              => $using_2fa ? 'true' : 'false',
-				'primary_provider'       => $primary ? $primary->get_key() : '',
+				'primary_provider'       => $primary_key,
 				'enabled_providers'      => implode( ', ', $enabled_providers ),
 				'backup_codes_remaining' => $backup_codes_remaining,
 			),
