@@ -1887,7 +1887,7 @@ class Two_Factor_Core {
 	/**
 	 * Register REST routes for managing a user's providers.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @return void
 	 */
@@ -1940,7 +1940,7 @@ class Two_Factor_Core {
 	/**
 	 * Return structured information for launching the existing revalidation flow.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @return array Revalidation state and target.
 	 */
@@ -1955,7 +1955,7 @@ class Two_Factor_Core {
 	/**
 	 * Get provider settings for a user via REST.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @param WP_REST_Request $request Request object.
 	 * @return array|WP_Error Provider settings or an error.
@@ -2002,7 +2002,7 @@ class Two_Factor_Core {
 	/**
 	 * Update provider settings for a user via REST.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @param WP_REST_Request $request Request object.
 	 * @return array|WP_Error Updated settings or an error.
@@ -3164,7 +3164,7 @@ class Two_Factor_Core {
 	 *
 	 * The caller is responsible for checking permission to edit the user.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @param int      $user_id           User ID.
 	 * @param string[] $enabled_providers Provider keys to enable.
@@ -3202,7 +3202,7 @@ class Two_Factor_Core {
 	/**
 	 * Persist provider settings and apply the existing session invalidation rules.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @param int      $user_id           User ID.
 	 * @param string[] $enabled_providers Provider keys to enable.

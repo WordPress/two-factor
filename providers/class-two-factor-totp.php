@@ -350,7 +350,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 * A subsequent request replaces any pending enrollment for the user. The
 	 * secret is returned only by this response and must be confirmed via /totp.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @param WP_REST_Request $request The REST request object.
 	 * @return array|WP_Error Enrollment details or an error.
@@ -382,7 +382,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	/**
 	 * Get a user's unexpired pending enrollment.
 	 *
-	 * @since NEXT
+	 * @since 0.18.0
 	 *
 	 * @param int $user_id User ID.
 	 * @return array|WP_Error Pending enrollment or an error.
