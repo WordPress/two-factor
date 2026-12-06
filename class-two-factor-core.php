@@ -2933,18 +2933,20 @@ class Two_Factor_Core {
 			return false;
 		}
 
-		$enabled_providers = self::get_enabled_providers_for_user( $user_id );
+		// Start from the stored list, not the filtered one: a provider switched off site-wide, or one a
+		// filter adds at runtime, must neither be lost nor become stored by this write.
+		$stored_providers = self::get_stored_provider_keys_for_user( self::fetch_user( $user_id ) );
 
 		// Check if this is enabled already.
-		if ( in_array( $new_provider, $enabled_providers ) ) {
+		if ( in_array( $new_provider, $stored_providers, true ) ) {
 			self::maybe_mark_current_session_two_factor( $user_id );
 
 			return true;
 		}
 
-		$enabled_providers[] = $new_provider;
+		$stored_providers[] = $new_provider;
 
-		if ( ! update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, $enabled_providers ) ) {
+		if ( ! update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, $stored_providers ) ) {
 			return false;
 		}
 
@@ -2974,14 +2976,15 @@ class Two_Factor_Core {
 			return false;
 		}
 
-		$enabled_providers = self::get_enabled_providers_for_user( $user_id );
+		// Start from the stored list, not the filtered one (see enable_provider_for_user()).
+		$stored_providers = self::get_stored_provider_keys_for_user( self::fetch_user( $user_id ) );
 
 		// Check if this is disabled already.
-		if ( ! in_array( $provider_to_delete, $enabled_providers ) ) {
+		if ( ! in_array( $provider_to_delete, $stored_providers, true ) ) {
 			return true;
 		}
 
-		$enabled_providers = array_diff( $enabled_providers, array( $provider_to_delete ) );
+		$stored_providers = array_values( array_diff( $stored_providers, array( $provider_to_delete ) ) );
 
 		// Remove this from being a primary provider, if set.
 		$primary_provider = self::get_primary_provider_for_user( $user_id );
@@ -2989,7 +2992,7 @@ class Two_Factor_Core {
 			delete_user_meta( $user_id, self::PROVIDER_USER_META_KEY );
 		}
 
-		return (bool) update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, $enabled_providers );
+		return (bool) update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, $stored_providers );
 	}
 
 	/**
@@ -3044,7 +3047,11 @@ class Two_Factor_Core {
 				}
 			}
 
-			update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, array_keys( $enabled_providers ) );
+			// The form lists only the providers supported for this user. Keep any stored provider it could not
+			// show (for example one switched off site-wide), so saving the profile never drops it.
+			$hidden_providers = array_diff( self::get_stored_provider_keys_for_user( $user ), array_keys( $providers ) );
+
+			update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, array_values( array_merge( array_keys( $enabled_providers ), $hidden_providers ) ) );
 
 			// Primary provider must be enabled.
 			$new_provider = isset( $_POST[ self::PROVIDER_USER_META_KEY ] ) ? sanitize_text_field( wp_unslash( $_POST[ self::PROVIDER_USER_META_KEY ] ) ) : '';
