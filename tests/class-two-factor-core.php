@@ -2200,6 +2200,76 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A provider switched off site-wide stays stored when another provider is enabled, and is back once switched on.
+	 *
+	 * @covers Two_Factor_Core::enable_provider_for_user()
+	 */
+	public function test_enable_provider_keeps_provider_disabled_site_wide() {
+		$user = self::factory()->user->create_and_get();
+		Two_Factor_Totp::get_instance()->set_user_totp_key( $user->ID, Two_Factor_Totp::generate_key() );
+		Two_Factor_Backup_Codes::get_instance()->generate_codes( $user );
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ) );
+		$this->assertTrue( Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Email' ) );
+		$this->assertSame(
+			array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes', 'Two_Factor_Email' ),
+			get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true ),
+			'The provider switched off site-wide is still stored'
+		);
+
+		delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+		$this->assertContains( 'Two_Factor_Totp', Two_Factor_Core::get_enabled_providers_for_user( $user->ID ), 'Switching it back on site-wide restores it for the user' );
+	}
+
+	/**
+	 * Disabling one provider leaves the providers switched off site-wide in place.
+	 *
+	 * @covers Two_Factor_Core::disable_provider_for_user()
+	 */
+	public function test_disable_provider_keeps_provider_disabled_site_wide() {
+		$user = self::factory()->user->create_and_get();
+		Two_Factor_Totp::get_instance()->set_user_totp_key( $user->ID, Two_Factor_Totp::generate_key() );
+		Two_Factor_Backup_Codes::get_instance()->generate_codes( $user );
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ) );
+
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+		$this->assertTrue( Two_Factor_Core::disable_provider_for_user( $user->ID, 'Two_Factor_Totp' ) );
+		$this->assertSame(
+			array( 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ),
+			get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true ),
+			'Only the disabled provider is removed'
+		);
+
+		delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+	}
+
+	/**
+	 * A provider that a filter adds at runtime is not stored by enabling another one.
+	 *
+	 * @covers Two_Factor_Core::enable_provider_for_user()
+	 */
+	public function test_enable_provider_does_not_store_provider_added_by_filter() {
+		$user = self::factory()->user->create_and_get();
+		Two_Factor_Totp::get_instance()->set_user_totp_key( $user->ID, Two_Factor_Totp::generate_key() );
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp' ) );
+
+		$add_email = static function ( $enabled ) {
+			$enabled[] = 'Two_Factor_Email';
+			return $enabled;
+		};
+		add_filter( 'two_factor_enabled_providers_for_user', $add_email, 30 );
+		$this->assertTrue( Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Dummy' ) );
+		remove_filter( 'two_factor_enabled_providers_for_user', $add_email, 30 );
+
+		$this->assertSame(
+			array( 'Two_Factor_Totp', 'Two_Factor_Dummy' ),
+			get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true ),
+			'The runtime-only provider is not stored'
+		);
+	}
+
+	/**
 	 * Ensure that when a user enables two factor, that they are able to continue to change settings.
 	 *
 	 * @covers Two_Factor_Core::current_user_can_update_two_factor_options()
@@ -2247,6 +2317,38 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options() );
 		// Can save 2FA settings.
 		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
+
+	/**
+	 * Saving the profile keeps a stored provider the form could not show (switched off site-wide).
+	 *
+	 * @covers Two_Factor_Core::user_two_factor_options_update()
+	 */
+	public function test_profile_save_keeps_provider_hidden_from_form() {
+		$user = self::factory()->user->create_and_get();
+		Two_Factor_Totp::get_instance()->set_user_totp_key( $user->ID, Two_Factor_Totp::generate_key() );
+		Two_Factor_Backup_Codes::get_instance()->generate_codes( $user );
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ) );
+
+		wp_set_current_user( $user->ID );
+		wp_set_auth_cookie( $user->ID );
+		Two_Factor_Core::update_current_user_session( array( 'two-factor-login' => time() ) );
+
+		$key              = '_nonce_user_two_factor_options';
+		$nonce            = wp_create_nonce( 'user_two_factor_options' );
+		$_POST[ $key ]    = $nonce;
+		$_REQUEST[ $key ] = $nonce;
+
+		$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array( 'Two_Factor_Backup_Codes', 'Two_Factor_Email' );
+		Two_Factor_Core::user_two_factor_options_update( $user->ID );
+
+		$stored = get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true );
+		$this->assertContains( 'Two_Factor_Totp', $stored, 'The provider hidden from the form is still stored' );
+		$this->assertContains( 'Two_Factor_Email', $stored, 'The newly ticked provider is stored' );
+
+		delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+		unset( $_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ], $_POST[ $key ], $_REQUEST[ $key ] );
 	}
 
 	/**
