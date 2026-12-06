@@ -1900,7 +1900,7 @@ class Two_Factor_Core {
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => array( __CLASS__, 'rest_get_user_provider_settings' ),
 					'permission_callback' => function ( $request ) {
-						return current_user_can( 'edit_user', $request['user_id'] );
+						return self::rest_api_check_edit_capability_and_user_exists( $request['user_id'] );
 					},
 					'args'                => array(
 						'user_id' => array(

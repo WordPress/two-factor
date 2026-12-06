@@ -282,4 +282,51 @@ class Tests_Two_Factor_REST_API extends WP_Test_REST_TestCase {
 		$this->assertSame( 'revalidate_2fa', $data['data']['revalidation']['action'] );
 		$this->assertStringContainsString( 'action=revalidate_2fa', $data['data']['revalidation']['url'] );
 	}
+
+	/**
+	 * Get every usermeta row for a user ID straight from the database.
+	 *
+	 * The get_user_meta() function returns false for user ID 0 without
+	 * querying the database, so it cannot show whether anything was written.
+	 *
+	 * @param int $user_id User ID.
+	 * @return array[] Rows with meta_key and meta_value.
+	 */
+	private function get_user_meta_rows( $user_id ) {
+		global $wpdb;
+
+		return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare( "SELECT meta_key, meta_value FROM {$wpdb->usermeta} WHERE user_id = %d ORDER BY umeta_id", $user_id ),
+			ARRAY_A
+		);
+	}
+
+	/**
+	 * Provider settings routes consistently reject nonexistent users.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_provider_settings_routes_reject_nonexistent_users_consistently() {
+		wp_set_current_user( self::$admin_id );
+		$before   = $this->get_user_meta_rows( 0 );
+		$requests = array(
+			$this->get_request( 'GET', 0 ),
+			$this->get_request(
+				'POST',
+				0,
+				array(
+					'enabled_providers' => array(),
+					'primary_provider'  => '',
+				)
+			),
+		);
+
+		foreach ( $requests as $request ) {
+			$response = rest_do_request( $request );
+
+			$this->assertErrorResponse( 'rest_user_invalid_id', $response, 404 );
+			$this->assertSame( $before, $this->get_user_meta_rows( 0 ) );
+		}
+	}
 }
