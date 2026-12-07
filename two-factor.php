@@ -87,8 +87,11 @@ add_action( 'init', 'two_factor_register_admin_hooks' );
  * also runs on `init` and instantiates every provider it is given, and the
  * provider constructors register REST routes and other hooks. The site-wide
  * setting must already apply to that first call.
+ *
+ * The provider filter runs last, so that it also removes a disabled provider
+ * that a plugin loaded after Two-Factor registers at the default priority.
  */
-add_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' );
+add_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers', PHP_INT_MAX );
 add_filter( 'two_factor_enabled_providers_for_user', 'two_factor_filter_enabled_providers_for_user', 10, 2 );
 
 /**

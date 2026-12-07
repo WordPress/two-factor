@@ -584,6 +584,32 @@ class Tests_Two_Factor_CLI_Command extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A full disable removes the stored TOTP secret and backup codes even when
+	 * those providers are disabled in Settings > Two-Factor.
+	 *
+	 * @covers Two_Factor_CLI_Command::disable
+	 */
+	public function test_disable_all_providers_clears_secrets_of_site_disabled_providers() {
+		$this->enable_provider( 'Two_Factor_Email' );
+		$this->enable_provider( 'Two_Factor_Totp' );
+		Two_Factor_Totp::get_instance()->set_user_totp_key( $this->user->ID, Two_Factor_Totp::generate_key() );
+		update_user_meta( $this->user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, time() );
+		Two_Factor_Backup_Codes::get_instance()->generate_codes( $this->user, array( 'method' => 'replace' ) );
+
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		try {
+			$this->command->disable( array( 'cli_test_user' ), array( 'yes' => true ) );
+		} finally {
+			delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+		}
+
+		$this->assertSame( '', get_user_meta( $this->user->ID, Two_Factor_Totp::SECRET_META_KEY, true ) );
+		$this->assertSame( '', get_user_meta( $this->user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, true ) );
+		$this->assertSame( '', get_user_meta( $this->user->ID, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY, true ) );
+	}
+
+	/**
 	 * A full disable requires confirmation without --yes.
 	 *
 	 * @covers Two_Factor_CLI_Command::disable
