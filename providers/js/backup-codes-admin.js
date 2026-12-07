@@ -29,13 +29,17 @@
 			method: 'POST',
 			path: twoFactorBackupCodes.restPath,
 			data: {
-				user_id: parseInt( twoFactorBackupCodes.userId, 10 )
+				user_id: parseInt( twoFactorBackupCodes.userId, 10 ),
+				save: false
 			}
 		} ).then( function( response ) {
 			var $codesList = $( '.two-factor-backup-codes-unused-codes' ),
 				i;
 
 			$( '.two-factor-backup-codes-wrapper' ).show();
+
+			// Ask for the new codes to be saved with the profile.
+			$( '.two-factor-backup-codes-save' ).prop( 'disabled', ! response.pending );
 			$codesList.html( '' );
 			$codesList.css( {
 				'column-count': 2,

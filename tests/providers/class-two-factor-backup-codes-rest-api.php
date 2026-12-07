@@ -233,4 +233,57 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 
 		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
 	}
+
+	/**
+	 * Verify that codes generated with save=false stay pending and keep the stored codes working.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_generate_codes_without_saving_keeps_stored_codes() {
+		wp_set_current_user( self::$admin_id );
+		$user      = wp_get_current_user();
+		$old_codes = self::$provider->generate_codes( $user );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id' => self::$admin_id,
+				'save'    => false,
+			)
+		);
+
+		$response = rest_do_request( $request );
+		$data     = $response->get_data();
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertTrue( $data['pending'] );
+		$this->assertCount( 10, $data['codes'] );
+		$this->assertTrue( self::$provider->validate_code( $user, $old_codes[0] ) );
+		$this->assertFalse( self::$provider->validate_code( $user, $data['codes'][0] ) );
+	}
+
+	/**
+	 * Verify that codes requested to enable the provider are saved right away, even with save=false.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_generate_codes_to_enable_provider_are_saved() {
+		wp_set_current_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'save'            => false,
+				'enable_provider' => true,
+			)
+		);
+
+		$response = rest_do_request( $request );
+		$data     = $response->get_data();
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertFalse( $data['pending'] );
+		$this->assertTrue( self::$provider->validate_code( wp_get_current_user(), $data['codes'][0] ) );
+	}
 }
