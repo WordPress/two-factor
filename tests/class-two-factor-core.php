@@ -4232,6 +4232,11 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		$this->assertInstanceOf( WP_Error::class, $result );
 		$this->assertSame( 'revalidation_required', $result->get_error_code() );
+
+		// Without a status the REST API answers with a 500.
+		$data = $result->get_error_data();
+		$this->assertSame( 403, $data['status'] );
+		$this->assertSame( Two_Factor_Core::get_user_two_factor_revalidate_url(), $data['revalidate_url'] );
 	}
 
 	/**

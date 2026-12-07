@@ -1827,7 +1827,14 @@ class Two_Factor_Core {
 		}
 
 		if ( ! self::current_user_can_update_two_factor_options( 'save' ) ) {
-			return new WP_Error( 'revalidation_required', __( 'Two Factor Revalidation required.', 'two-factor' ) );
+			return new WP_Error(
+				'revalidation_required',
+				__( 'Two Factor Revalidation required.', 'two-factor' ),
+				array(
+					'status'         => 403,
+					'revalidate_url' => self::get_user_two_factor_revalidate_url(),
+				)
+			);
 		}
 
 		/**
