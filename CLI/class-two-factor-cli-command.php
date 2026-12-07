@@ -308,7 +308,7 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 
 		return sprintf(
 			/* translators: 1: comma-separated provider class names, 2: fallback provider class name, 3: user ID */
-			__( 'None of this user\'s two-factor methods are available on this site (%1$s), and the fallback (%2$s) is not available either. The user cannot log in. Re-enable the method, or run "wp two-factor disable %3$d".', 'two-factor' ),
+			__( 'None of this user\'s two-factor methods are available on this site (%1$s), and the fallback (%2$s) is not available either. The user cannot log in while two-factor is required. Re-enable the method, or run "wp two-factor disable %3$d".', 'two-factor' ),
 			$stored ? implode( ', ', $stored ) : __( 'none', 'two-factor' ),
 			$fallback,
 			$user->ID
