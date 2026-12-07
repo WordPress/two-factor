@@ -257,7 +257,31 @@ class Tests_Two_Factor_CLI_Command extends WP_UnitTestCase {
 		$item = $this->last_format()['items'][0];
 		$this->assertSame( 'true', $item['using_2fa'], 'Two-factor is still required' );
 		$this->assertSame( '', $item['primary_provider'] );
-		$this->assertNotEmpty( WP_CLI::get_logs( 'warning' ), 'The reason is shown' );
+		$warnings = WP_CLI::get_logs( 'warning' );
+		$this->assertCount( 1, $warnings, 'The reason is shown once' );
+		$this->assertStringContainsString( '(Two_Factor_Totp)', $warnings[0]['message'], 'Names the stored method' );
+		$this->assertStringContainsString( '(Two_Factor_Email)', $warnings[0]['message'], 'Names the fallback that was tried' );
+		$this->assertStringContainsString( 'wp two-factor disable ' . $this->user->ID, $warnings[0]['message'], 'Gives the command that unlocks the user' );
+	}
+
+	/**
+	 * The status warning stays readable when the fallback filter returns something that is not a provider key.
+	 *
+	 * @covers Two_Factor_CLI_Command::status
+	 */
+	public function test_status_warning_when_fallback_is_not_a_provider_key() {
+		Two_Factor_Totp::get_instance()->set_user_totp_key( $this->user->ID, Two_Factor_Totp::generate_key() );
+		update_user_meta( $this->user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp' ) );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Backup_Codes' ) );
+		add_filter( 'two_factor_fallback_provider_for_user', '__return_false' );
+
+		$this->command->status( array( 'cli_test_user' ), array() );
+		remove_filter( 'two_factor_fallback_provider_for_user', '__return_false' );
+		delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+
+		$warnings = WP_CLI::get_logs( 'warning' );
+		$this->assertCount( 1, $warnings );
+		$this->assertStringContainsString( 'the fallback (none)', $warnings[0]['message'] );
 	}
 
 	/**
