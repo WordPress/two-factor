@@ -390,6 +390,7 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	 * same meta key) must reject codes instead of throwing a fatal error.
 	 *
 	 * @covers Two_Factor_Totp::validate_code_for_user
+	 * @expectedIncorrectUsage Two_Factor_Totp::validate_code_for_user
 	 */
 	public function test_validate_code_for_user_rejects_non_base32_stored_secret() {
 		$user = new WP_User( self::factory()->user->create() );

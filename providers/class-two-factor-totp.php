@@ -609,6 +609,16 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 		 * base32_decode() uppercases its input, so lowercase secrets are still valid.
 		 */
 		if ( ! $this->is_valid_key_format( strtoupper( $key ) ) ) {
+			_doing_it_wrong(
+				__METHOD__,
+				sprintf(
+					/* translators: %d: User ID. */
+					esc_html__( 'The stored TOTP secret for user %d is not valid base32.', 'two-factor' ),
+					absint( $user->ID )
+				),
+				'0.18.0'
+			);
+
 			return false;
 		}
 
