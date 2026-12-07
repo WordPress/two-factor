@@ -35,6 +35,12 @@ class Tests_Two_Factor_REST_API extends WP_Test_REST_TestCase {
 	public static function wpSetUpBeforeClass( WP_UnitTest_Factory $factory ) {
 		self::$admin_id      = $factory->user->create( array( 'role' => 'administrator' ) );
 		self::$subscriber_id = $factory->user->create( array( 'role' => 'subscriber' ) );
+
+		// On multisite, `edit_users` is reserved for network super admins, so a
+		// plain site administrator cannot manage another user's options.
+		if ( is_multisite() ) {
+			grant_super_admin( self::$admin_id );
+		}
 	}
 
 	/**
