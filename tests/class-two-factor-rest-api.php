@@ -265,6 +265,14 @@ class Tests_Two_Factor_REST_API extends WP_Test_REST_TestCase {
 		wp_set_auth_cookie( self::$subscriber_id );
 		Two_Factor_Core::enable_provider_for_user( self::$subscriber_id, 'Two_Factor_Email' );
 
+		// Enabling a provider marks the session as freshly validated, so age it past the grace period.
+		Two_Factor_Core::update_current_user_session(
+			array(
+				'two-factor-provider' => 'Two_Factor_Email',
+				'two-factor-login'    => time() - HOUR_IN_SECONDS,
+			)
+		);
+
 		$response = rest_do_request(
 			$this->get_request(
 				'POST',
