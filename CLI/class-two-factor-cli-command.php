@@ -328,17 +328,22 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 		// old password stopped working. That is independent of 2FA configuration
 		// and a rescued user should still see it after a reset.
 
-		// Clear provider-specific secrets for a clean baseline.
-		if ( class_exists( 'Two_Factor_Totp' ) ) {
-			Two_Factor_Totp::get_instance()->delete_user_totp_key( $user->ID );
-			delete_user_meta( $user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY );
-		}
-		if ( class_exists( 'Two_Factor_Backup_Codes' ) ) {
-			delete_user_meta( $user->ID, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY );
-		}
-		if ( class_exists( 'Two_Factor_Email' ) ) {
-			delete_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY );
-			delete_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY_TIMESTAMP );
+		// Clear provider-specific secrets for a clean baseline. A provider that is
+		// disabled in Settings > Two-Factor is never loaded, but the secrets it
+		// stored earlier must still go, so the class file is loaded here. That only
+		// declares the class: no instance is created and no hooks are registered.
+		$builtin_providers = array(
+			'Two_Factor_Totp'         => 'class-two-factor-totp.php',
+			'Two_Factor_Backup_Codes' => 'class-two-factor-backup-codes.php',
+			'Two_Factor_Email'        => 'class-two-factor-email.php',
+		);
+		foreach ( $builtin_providers as $provider_class => $provider_file ) {
+			if ( ! class_exists( $provider_class ) ) {
+				require_once TWO_FACTOR_DIR . 'providers/' . $provider_file;
+			}
+			foreach ( call_user_func( array( $provider_class, 'uninstall_user_meta_keys' ) ) as $meta_key ) {
+				delete_user_meta( $user->ID, $meta_key );
+			}
 		}
 
 		// Guard: assert the fail-closed fallback did not silently re-enable email.
