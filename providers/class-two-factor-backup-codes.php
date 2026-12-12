@@ -22,6 +22,24 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 	const BACKUP_CODES_META_KEY = '_two_factor_backup_codes';
 
 	/**
+	 * The user meta key for new backup codes that are not saved yet.
+	 *
+	 * Codes generated on the profile screen are kept here until the user saves
+	 * their profile, so that the current codes keep working if they leave
+	 * the page without saving.
+	 *
+	 * @type string
+	 */
+	const PENDING_BACKUP_CODES_META_KEY = '_two_factor_backup_codes_pending';
+
+	/**
+	 * The form field that asks for the pending backup codes to be saved.
+	 *
+	 * @type string
+	 */
+	const SAVE_PENDING_CODES_FIELD = 'two-factor-backup-codes-save';
+
+	/**
 	 * The number backup codes.
 	 *
 	 * @type int
@@ -51,6 +69,10 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_assets' ) );
 		add_action( 'two_factor_user_authenticated', array( $this, 'maybe_redirect_to_regenerate_codes' ), 10, 2 );
 		add_action( 'two_factor_user_revalidated', array( $this, 'maybe_redirect_to_regenerate_codes' ), 10, 2 );
+
+		// Runs before Two_Factor_Core::user_two_factor_options_update(), so the new codes are saved before the provider's availability is checked.
+		add_action( 'personal_options_update', array( $this, 'save_pending_codes' ), 9 );
+		add_action( 'edit_user_profile_update', array( $this, 'save_pending_codes' ), 9 );
 
 		parent::__construct();
 	}
@@ -100,6 +122,12 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 						'required' => false,
 						'type'     => 'boolean',
 						'default'  => false,
+					),
+					'save'            => array(
+						'description' => __( 'Whether to replace the stored codes right away. When false, the new codes are kept pending until the user profile is saved.', 'two-factor' ),
+						'required'    => false,
+						'type'        => 'boolean',
+						'default'     => true,
 					),
 				),
 			)
@@ -413,14 +441,16 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 					<?php esc_html_e( 'Generate new recovery codes', 'two-factor' ); ?>
 				</button>
 
-				<em><?php esc_html_e( 'This invalidates all currently stored codes.', 'two-factor' ); ?></em>
+				<em><?php esc_html_e( 'Your current codes keep working until you save your profile.', 'two-factor' ); ?></em>
 			</p>
 		</div>
 		<div class="two-factor-backup-codes-wrapper" style="display:none;">
+			<input type="hidden" name="<?php echo esc_attr( self::SAVE_PENDING_CODES_FIELD ); ?>" class="two-factor-backup-codes-save" value="1" disabled="disabled" />
 			<div class="two-factor-backup-codes-list-wrap">
 				<ol class="two-factor-backup-codes-unused-codes"></ol>
 			</div>
 			<p class="description"><?php esc_html_e( 'Write these down! Once you navigate away from this page, you will not be able to view these codes again.', 'two-factor' ); ?></p>
+			<p class="description"><strong><?php esc_html_e( 'These codes are not saved yet. Save your profile to replace your current codes with them.', 'two-factor' ); ?></strong></p>
 			<p>
 				<button type="button" class="button button-two-factor-backup-codes-copy button-secondary hide-if-no-js" id="two-factor-backup-codes-copy-link"><?php esc_html_e( 'Copy Codes', 'two-factor' ); ?></button>
 				<a class="button button-two-factor-backup-codes-download button-secondary hide-if-no-js" href="#" id="two-factor-backup-codes-download-link" download="two-factor-backup-codes.txt"><?php esc_html_e( 'Download Codes', 'two-factor' ); ?></a>
@@ -457,8 +487,17 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 	 *
 	 * @since 0.1-dev
 	 *
+	 * @since 0.18.0 Added the `pending` argument.
+	 *
 	 * @param WP_User $user WP_User object of the logged-in user.
-	 * @param array   $args Optional arguments for assigning new codes.
+	 * @param array   $args {
+	 *     Optional arguments for assigning new codes.
+	 *
+	 *     @type int    $number  Number of codes to generate. Default 10.
+	 *     @type string $method  'replace' (default) or 'append' to the stored codes.
+	 *     @type bool   $pending Keep the new codes pending, without touching the stored codes,
+	 *                           until save_pending_codes() is called. Default false.
+	 * }
 	 * @return array
 	 */
 	public function generate_codes( $user, $args = array() ) {
@@ -472,8 +511,10 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			$num_codes = self::NUMBER_OF_CODES;
 		}
 
+		$pending = ! empty( $args['pending'] );
+
 		// Append or replace (default).
-		if ( isset( $args['method'] ) && 'append' === $args['method'] ) {
+		if ( ! $pending && isset( $args['method'] ) && 'append' === $args['method'] ) {
 			$codes_hashed = self::get_backup_codes_for_user( $user->ID );
 		}
 
@@ -486,7 +527,12 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			unset( $code );
 		}
 
-		update_user_meta( $user->ID, self::BACKUP_CODES_META_KEY, $codes_hashed );
+		if ( $pending ) {
+			update_user_meta( $user->ID, self::PENDING_BACKUP_CODES_META_KEY, $codes_hashed );
+		} else {
+			update_user_meta( $user->ID, self::BACKUP_CODES_META_KEY, $codes_hashed );
+			delete_user_meta( $user->ID, self::PENDING_BACKUP_CODES_META_KEY );
+		}
 
 		// Unhashed.
 		return $codes;
@@ -503,15 +549,19 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 		$user_id = $request['user_id'];
 		$user    = get_user_by( 'id', $user_id );
 
+		// Codes needed to enable the provider are saved right away.
+		$pending = ! $request->get_param( 'save' ) && ! $request->get_param( 'enable_provider' );
+
 		// Hardcode these, the user shouldn't be able to choose them.
 		$args = array(
-			'number' => self::NUMBER_OF_CODES,
-			'method' => 'replace',
+			'number'  => self::NUMBER_OF_CODES,
+			'method'  => 'replace',
+			'pending' => $pending,
 		);
 
 		// Setup the return data.
 		$codes = $this->generate_codes( $user, $args );
-		$count = self::codes_remaining_for_user( $user );
+		$count = $pending ? count( $codes ) : self::codes_remaining_for_user( $user );
 		$title = sprintf(
 			/* translators: %s: the site's domain */
 			__( 'Two-Factor Recovery Codes for %s', 'two-factor' ),
@@ -541,10 +591,17 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 
 		$download_link = 'data:application/text;charset=utf-8,' . rawurlencode( $codes_text );
 
-		$i18n = array(
-			/* translators: %s: count */
-			'count' => esc_html( sprintf( _n( '%s unused code remaining, each recovery code can only be used once.', '%s unused codes remaining, each recovery code can only be used once.', $count, 'two-factor' ), $count ) ),
-		);
+		if ( $pending ) {
+			$i18n = array(
+				/* translators: %s: count */
+				'count' => esc_html( sprintf( _n( '%s new code generated. Save your profile to start using it.', '%s new codes generated. Save your profile to start using them.', $count, 'two-factor' ), $count ) ),
+			);
+		} else {
+			$i18n = array(
+				/* translators: %s: count */
+				'count' => esc_html( sprintf( _n( '%s unused code remaining, each recovery code can only be used once.', '%s unused codes remaining, each recovery code can only be used once.', $count, 'two-factor' ), $count ) ),
+			);
+		}
 
 		if ( $request->get_param( 'enable_provider' ) && ! Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Backup_Codes' ) ) {
 			return new WP_Error( 'db_error', __( 'Unable to enable recovery codes for this user.', 'two-factor' ), array( 'status' => 500 ) );
@@ -555,8 +612,40 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			'codes_text'    => $codes_text,
 			'download_link' => $download_link,
 			'remaining'     => $count,
+			'pending'       => $pending,
 			'i18n'          => $i18n,
 		);
+	}
+
+	/**
+	 * Replace the stored backup codes with the pending ones when the user profile is saved.
+	 *
+	 * Runs on `personal_options_update` and `edit_user_profile_update`, only when the
+	 * profile form asks for it, which it does once new codes were generated on the page.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param int $user_id ID of the user whose profile is being saved.
+	 */
+	public function save_pending_codes( $user_id ) {
+		if ( empty( $_POST[ self::SAVE_PENDING_CODES_FIELD ] ) || ! isset( $_POST['_nonce_user_two_factor_options'] ) ) {
+			return;
+		}
+
+		check_admin_referer( 'user_two_factor_options', '_nonce_user_two_factor_options' );
+
+		if ( ! current_user_can( 'edit_user', $user_id ) || ! Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) ) {
+			return;
+		}
+
+		$pending_codes = get_user_meta( $user_id, self::PENDING_BACKUP_CODES_META_KEY, true );
+
+		if ( ! is_array( $pending_codes ) || empty( $pending_codes ) ) {
+			return;
+		}
+
+		update_user_meta( $user_id, self::BACKUP_CODES_META_KEY, $pending_codes );
+		delete_user_meta( $user_id, self::PENDING_BACKUP_CODES_META_KEY );
 	}
 
 	/**
@@ -732,6 +821,7 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 	public static function uninstall_user_meta_keys() {
 		return array(
 			self::BACKUP_CODES_META_KEY,
+			self::PENDING_BACKUP_CODES_META_KEY,
 		);
 	}
 }
