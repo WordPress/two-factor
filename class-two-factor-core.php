@@ -87,6 +87,30 @@ class Two_Factor_Core {
 	const REST_NAMESPACE = 'two-factor/1.0';
 
 	/**
+	 * Maximum number of login form fields carried through to the two-factor form.
+	 *
+	 * @since 0.18.0
+	 */
+	const MAX_PRESERVED_POST_FIELDS = 100;
+
+	/**
+	 * Maximum nesting depth of login form fields carried through to the two-factor form.
+	 *
+	 * @since 0.18.0
+	 */
+	const MAX_PRESERVED_POST_FIELD_DEPTH = 3;
+
+	/**
+	 * Maximum length of a login form field value, in bytes.
+	 *
+	 * Values longer than this are left out rather than shortened. A login form field of that size
+	 * is far more likely to be an attack than state that a plugin needs after the two-factor step.
+	 *
+	 * @since 0.18.0
+	 */
+	const MAX_PRESERVED_POST_FIELD_LENGTH = 1000;
+
+	/**
 	 * Keep track of all the password-based authentication sessions that
 	 * need to invalidated before the second factor authentication.
 	 *
@@ -3238,66 +3262,159 @@ class Two_Factor_Core {
 	}
 
 	/**
-	 * Output custom $_POST fields as hidden inputs.
+	 * Output hidden inputs for login form fields that this plugin does not handle itself.
 	 *
-	 * Iterates over $_POST and outputs hidden inputs for fields added by third-party plugins,
-	 * ensuring that standard WordPress and Two-Factor fields (especially sensitive ones like `pwd`)
-	 * are explicitly ignored.
+	 * Plugins can add their own fields to the login form, such as a CAPTCHA response or a
+	 * "remember which account" choice. Without these inputs the values would be lost when the
+	 * password form is replaced by the two-factor form.
 	 *
-	 * @since 0.17.0
+	 * Fields used by WordPress or this plugin, fields that are likely to hold a password, and
+	 * every field whose name starts with `two-factor`, `two_factor`, `_two-factor` or
+	 * `_two_factor` are left out. The latter covers the verification code inputs, which would
+	 * otherwise be echoed back after a failed attempt. Use the
+	 * {@see 'two_factor_preserved_post_fields'} filter to change the fields that are carried.
+	 *
+	 * @since 0.18.0
 	 */
 	private static function print_custom_post_fields() {
-		$blocklist = array(
-			// Standard WP Login fields.
+		/**
+		 * Filters the login form fields carried through to the two-factor form.
+		 *
+		 * The array is keyed by input name, with nested fields written in PHP array syntax,
+		 * for example `my_plugin[setting]`. Values are unslashed but not sanitized. Return an
+		 * empty array to carry no fields through.
+		 *
+		 * @since 0.18.0
+		 *
+		 * @param array $fields Input names and the values to carry through.
+		 */
+		$fields = apply_filters( 'two_factor_preserved_post_fields', self::get_preserved_post_fields() );
+
+		foreach ( (array) $fields as $name => $value ) {
+			printf(
+				'<input type="hidden" name="%s" value="%s" />' . "\n",
+				esc_attr( (string) $name ),
+				esc_attr( (string) $value )
+			);
+		}
+	}
+
+	/**
+	 * Collect the login form fields to carry through to the two-factor form.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return array Input names and their values.
+	 */
+	private static function get_preserved_post_fields() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Values are only echoed back in hidden inputs, and no action is taken on them.
+		$post = wp_unslash( $_POST );
+
+		if ( ! is_array( $post ) || ! $post ) {
+			return array();
+		}
+
+		$fields = array();
+		self::collect_preserved_post_fields( $post, '', $fields, 0 );
+
+		return $fields;
+	}
+
+	/**
+	 * Recursively collect login form fields, skipping ignored names and oversized values.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array  $data   Values to collect.
+	 * @param string $prefix Input name prefix for nested fields.
+	 * @param array  $fields Collected fields, keyed by input name.
+	 * @param int    $depth  Current nesting depth.
+	 */
+	private static function collect_preserved_post_fields( $data, $prefix, &$fields, $depth ) {
+		if ( $depth > self::MAX_PRESERVED_POST_FIELD_DEPTH ) {
+			return;
+		}
+
+		foreach ( $data as $key => $value ) {
+			if ( count( $fields ) >= self::MAX_PRESERVED_POST_FIELDS ) {
+				return;
+			}
+
+			$key = (string) $key;
+
+			if ( self::is_ignored_post_field( $key ) ) {
+				continue;
+			}
+
+			$name = '' === $prefix ? $key : $prefix . '[' . $key . ']';
+
+			if ( is_array( $value ) ) {
+				self::collect_preserved_post_fields( $value, $name, $fields, $depth + 1 );
+				continue;
+			}
+
+			if ( ! is_scalar( $value ) ) {
+				continue;
+			}
+
+			$value = (string) $value;
+
+			if ( strlen( $value ) > self::MAX_PRESERVED_POST_FIELD_LENGTH ) {
+				continue;
+			}
+
+			$fields[ $name ] = $value;
+		}
+	}
+
+	/**
+	 * Determine whether a submitted login form field must not be carried through.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string $key Field name.
+	 * @return bool
+	 */
+	private static function is_ignored_post_field( $key ) {
+		$ignored = array(
+			// WordPress login and nonce fields.
 			'log',
 			'pwd',
 			'wp-submit',
+			'submit',
 			'redirect_to',
 			'rememberme',
 			'interim-login',
 			'testcookie',
 			'_wpnonce',
 			'_wp_http_referer',
-			// Additional common login fields (e.g., WooCommerce, custom forms).
+			// Credential-like fields used by other login plugins.
 			'password',
+			'passwd',
 			'user_pass',
-			'username',
 			'user_login',
-			// Two Factor specific fields.
+			'username',
+			// Fields posted by this plugin and its providers, including the email code.
 			'provider',
 			'wp-auth-id',
 			'wp-auth-nonce',
 			'action',
+			'authcode',
 		);
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing
-		foreach ( $_POST as $key => $value ) {
-			if ( in_array( $key, $blocklist, true ) ) {
-				continue;
-			}
-			self::print_hidden_inputs( $key, wp_unslash( $value ), $blocklist );
+		if ( in_array( $key, $ignored, true ) ) {
+			return true;
 		}
-	}
 
-	/**
-	 * Recursively output hidden inputs for a given key/value.
-	 *
-	 * @since 0.17.0
-	 *
-	 * @param string       $name      Input name.
-	 * @param string|array $value     Input value.
-	 * @param array        $blocklist Array of keys to skip.
-	 */
-	private static function print_hidden_inputs( $name, $value, $blocklist = array() ) {
-		if ( is_array( $value ) ) {
-			foreach ( $value as $k => $v ) {
-				if ( in_array( $k, $blocklist, true ) ) {
-					continue;
-				}
-				self::print_hidden_inputs( $name . '[' . $k . ']', $v, $blocklist );
+		// Verification code inputs and any other field owned by this plugin.
+		$prefixes = array( 'two-factor', 'two_factor', '_two-factor', '_two_factor' );
+
+		foreach ( $prefixes as $prefix ) {
+			if ( 0 === strpos( $key, $prefix ) ) {
+				return true;
 			}
-		} else {
-			echo '<input type="hidden" name="' . esc_attr( $name ) . '" value="' . esc_attr( $value ) . '" />' . "\n";
 		}
+
+		return false;
 	}
 }

@@ -4371,69 +4371,212 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @covers Two_Factor_Core::print_custom_post_fields
+	 * Render the two-factor login form with the given POST data.
+	 *
+	 * @param array  $post   Simulated POST fields.
+	 * @param string $action Action for the form.
+	 * @return string Rendered form.
 	 */
-	public function test_print_custom_post_fields_includes_custom_fields() {
-		$original_post = $_POST;
-		$_POST         = array(
-			'custom_field_1' => 'value1',
-			'custom_array'   => array(
-				'key1' => 'val1',
-				'key2' => 'val2',
-			),
-		);
+	private function render_two_factor_login_html( $post, $action = 'validate_2fa' ) {
+		$user = $this->get_dummy_user();
 
-		$method = new ReflectionMethod( 'Two_Factor_Core', 'print_custom_post_fields' );
-		$method->setAccessible( true );
+		$original_post = $_POST;
+		$_POST         = $post;
 
 		ob_start();
-		$method->invoke( null );
+		Two_Factor_Core::login_html( $user, wp_create_nonce( 'two_factor' ), '/wp-admin/', '', null, $action );
 		$output = ob_get_clean();
 
 		$_POST = $original_post;
 
-		$this->assertStringContainsString( '<input type="hidden" name="custom_field_1" value="value1" />', $output );
-		$this->assertStringContainsString( '<input type="hidden" name="custom_array[key1]" value="val1" />', $output );
-		$this->assertStringContainsString( '<input type="hidden" name="custom_array[key2]" value="val2" />', $output );
+		wp_set_current_user( $this->old_user_id );
+		$this->clean_dummy_user();
+
+		return $output;
 	}
 
 	/**
-	 * @covers Two_Factor_Core::print_custom_post_fields
+	 * Custom fields from other login plugins are carried through the two-factor form.
+	 *
+	 * @covers Two_Factor_Core::login_html
 	 */
-	public function test_print_custom_post_fields_excludes_blocked_fields() {
-		$original_post = $_POST;
-		$_POST         = array(
-			'pwd'        => 'my_secret_password',
-			'password'   => 'my_other_password',
-			'log'        => 'admin',
-			'user_pass'  => 'secret',
-			'rememberme' => '1',
-			'custom_ok'  => 'allowed',
-			'nested'     => array(
-				'pwd' => 'nested_secret_password',
-				'ok'  => 'nested_allowed',
-			),
+	public function test_login_html_carries_custom_post_fields() {
+		$output = $this->render_two_factor_login_html(
+			array(
+				'log'            => 'admin',
+				'pwd'            => 'secret',
+				'redirect_to'    => '/wp-admin/',
+				'custom_field'   => 'value1',
+				'plugin_options' => array(
+					'alpha' => 'one',
+					'beta'  => 'two',
+				),
+			)
 		);
 
-		$method = new ReflectionMethod( 'Two_Factor_Core', 'print_custom_post_fields' );
-		$method->setAccessible( true );
+		$this->assertStringContainsString( '<input type="hidden" name="custom_field" value="value1" />', $output );
+		$this->assertStringContainsString( '<input type="hidden" name="plugin_options[alpha]" value="one" />', $output );
+		$this->assertStringContainsString( '<input type="hidden" name="plugin_options[beta]" value="two" />', $output );
+	}
 
-		ob_start();
-		$method->invoke( null );
-		$output = ob_get_clean();
+	/**
+	 * A failed verification code is not echoed back into the next form.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_does_not_echo_back_failed_verification_codes() {
+		$output = $this->render_two_factor_login_html(
+			array(
+				'two-factor-totp-authcode' => '123456',
+				'two-factor-backup-code'   => '87654321',
+				'authcode'                 => '112233',
+				'provider'                 => 'Two_Factor_Totp',
+				'wp-auth-id'               => '1',
+				'wp-auth-nonce'            => 'abc123',
+				'action'                   => 'validate_2fa',
+				'custom_ok'                => 'kept',
+			)
+		);
 
-		$_POST = $original_post;
+		$this->assertStringNotContainsString( '123456', $output );
+		$this->assertStringNotContainsString( '87654321', $output );
+		$this->assertStringNotContainsString( '112233', $output );
+		$this->assertStringNotContainsString( 'name="two-factor-totp-authcode"', $output );
+		$this->assertStringNotContainsString( 'name="two-factor-backup-code"', $output );
+		$this->assertStringNotContainsString( 'name="authcode"', $output );
+		$this->assertStringContainsString( '<input type="hidden" name="custom_ok" value="kept" />', $output );
+	}
 
-		$this->assertStringContainsString( '<input type="hidden" name="custom_ok" value="allowed" />', $output );
+	/**
+	 * Password-like and WordPress login fields are not carried through.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_excludes_credential_fields() {
+		$output = $this->render_two_factor_login_html(
+			array(
+				'log'        => 'admin',
+				'pwd'        => 'my_secret_password',
+				'password'   => 'my_other_password',
+				'user_pass'  => 'another_secret',
+				'user_login' => 'admin',
+				'submit'     => 'Log In',
+				'_wpnonce'   => 'nonce-value',
+				'rememberme' => '1',
+				'nested'     => array(
+					'pwd'       => 'nested_secret_password',
+					'user_pass' => 'nested_other_secret',
+					'ok'        => 'nested_allowed',
+				),
+			)
+		);
+
 		$this->assertStringContainsString( '<input type="hidden" name="nested[ok]" value="nested_allowed" />', $output );
 		$this->assertStringNotContainsString( 'my_secret_password', $output );
 		$this->assertStringNotContainsString( 'my_other_password', $output );
+		$this->assertStringNotContainsString( 'another_secret', $output );
 		$this->assertStringNotContainsString( 'nested_secret_password', $output );
-		$this->assertStringNotContainsString( 'secret', $output );
-		$this->assertStringNotContainsString( 'pwd', $output );
-		$this->assertStringNotContainsString( 'password', $output );
-		$this->assertStringNotContainsString( 'log', $output );
-		$this->assertStringNotContainsString( 'user_pass', $output );
-		$this->assertStringNotContainsString( 'rememberme', $output );
+		$this->assertStringNotContainsString( 'nested_other_secret', $output );
+		$this->assertStringNotContainsString( 'name="pwd"', $output );
+		$this->assertStringNotContainsString( 'name="password"', $output );
+		$this->assertStringNotContainsString( 'name="user_pass"', $output );
+		$this->assertStringNotContainsString( 'name="user_login"', $output );
+		$this->assertStringNotContainsString( 'name="rememberme" value="1"', $output );
+	}
+
+	/**
+	 * Carried fields are escaped, so a crafted value cannot break out of the input.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_escapes_custom_post_field_values() {
+		$output = $this->render_two_factor_login_html(
+			array(
+				'crafted' => '"><script>alert(1)</script>',
+			)
+		);
+
+		$this->assertStringContainsString(
+			'<input type="hidden" name="crafted" value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;" />',
+			$output
+		);
+		$this->assertStringNotContainsString( 'value=""><script>alert(1)', $output );
+	}
+
+	/**
+	 * Oversized values and deeply nested fields are left out.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_limits_custom_post_field_size_and_depth() {
+		$output = $this->render_two_factor_login_html(
+			array(
+				'just_under' => str_repeat( 'a', Two_Factor_Core::MAX_PRESERVED_POST_FIELD_LENGTH ),
+				'too_long'   => str_repeat( 'b', Two_Factor_Core::MAX_PRESERVED_POST_FIELD_LENGTH + 1 ),
+				'one'        => array(
+					'two' => array(
+						'three' => array(
+							'four' => array(
+								'five' => 'too_deep_value',
+							),
+						),
+					),
+				),
+			)
+		);
+
+		$this->assertStringContainsString( 'name="just_under"', $output );
+		$this->assertStringNotContainsString( 'name="too_long"', $output );
+		$this->assertStringNotContainsString( 'too_deep_value', $output );
+	}
+
+	/**
+	 * The number of carried fields is capped.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_limits_custom_post_field_count() {
+		$post = array();
+		for ( $i = 0; $i < Two_Factor_Core::MAX_PRESERVED_POST_FIELDS + 5; $i++ ) {
+			$post[ 'bulk_' . $i ] = 'value_' . $i;
+		}
+
+		$output = $this->render_two_factor_login_html( $post );
+
+		$this->assertSame(
+			Two_Factor_Core::MAX_PRESERVED_POST_FIELDS,
+			substr_count( $output, 'name="bulk_' )
+		);
+	}
+
+	/**
+	 * The filter can add and remove carried fields.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_two_factor_preserved_post_fields_filter() {
+		$filter = function ( $fields ) {
+			unset( $fields['remove_me'] );
+			$fields['added_by_filter'] = 'added';
+
+			return $fields;
+		};
+
+		add_filter( 'two_factor_preserved_post_fields', $filter );
+
+		try {
+			$output = $this->render_two_factor_login_html(
+				array(
+					'keep_me'   => 'kept',
+					'remove_me' => 'gone',
+				)
+			);
+		} finally {
+			remove_filter( 'two_factor_preserved_post_fields', $filter );
+		}
+
+		$this->assertStringContainsString( 'name="keep_me" value="kept"', $output );
+		$this->assertStringContainsString( 'name="added_by_filter" value="added"', $output );
+		$this->assertStringNotContainsString( 'name="remove_me"', $output );
 	}
 }
