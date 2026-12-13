@@ -57,6 +57,13 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		// Remove the plugin's send_auth_cookies block that filter_authenticate installs,
 		// so it does not leak into subsequent tests that expect cookies to be settable.
 		remove_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+
+		// get_dummy_user() -- used throughout this file purely as a fixture helper --
+		// goes through user_two_factor_options_update(), which now always emails the
+		// account owner. Without this, mail sent as a side effect of unrelated fixture
+		// setup piles up in the shared mock_sent log and inflates the count for whichever
+		// later test happens to assert on it.
+		reset_phpmailer_instance();
 	}
 
 	/**
@@ -1908,6 +1915,28 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Test the reset notice links to the site's lost password page.
+	 *
+	 * @covers Two_Factor_Core::maybe_show_reset_password_notice()
+	 */
+	public function test_reset_notice_links_to_lost_password_url() {
+		$user         = self::factory()->user->create_and_get();
+		$errors       = new WP_Error( 'incorrect_password', 'Incorrect password' );
+		$_POST['log'] = $user->user_login;
+		$custom_url   = 'https://example.org/account/lost-password/';
+		$filter       = static function () use ( $custom_url ) {
+			return $custom_url;
+		};
+
+		update_user_meta( $user->ID, Two_Factor_Core::USER_PASSWORD_WAS_RESET_KEY, true );
+		add_filter( 'lostpassword_url', $filter );
+		Two_Factor_Core::maybe_show_reset_password_notice( $errors );
+		remove_filter( 'lostpassword_url', $filter );
+
+		$this->assertStringContainsString( 'href="' . esc_url( $custom_url ) . '"', $errors->get_error_message( 'two_factor_password_reset' ) );
+	}
+
+	/**
 	 * Test no reset notice when _wpnonce is present but invalid.
 	 *
 	 * @covers Two_Factor_Core::maybe_show_reset_password_notice()
@@ -2027,6 +2056,31 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertCount( 2, $mailer->mock_sent );
 		$this->assertContains( $user->user_email, $mailer->mock_sent[0]['to'][0] );
 		$this->assertContains( $admin_email, $mailer->mock_sent[1]['to'][0] );
+
+		reset_phpmailer_instance();
+	}
+
+	/**
+	 * Test the password reset email links to the site's lost password page.
+	 *
+	 * @covers Two_Factor_Core::notify_user_password_reset()
+	 */
+	public function test_password_reset_email_links_to_lost_password_url() {
+		$user       = self::factory()->user->create_and_get();
+		$mailer     = tests_retrieve_phpmailer_instance();
+		$custom_url = 'https://example.org/?page=account&action=lostpassword';
+		$filter     = static function () use ( $custom_url ) {
+			return $custom_url;
+		};
+
+		add_filter( 'lostpassword_url', $filter );
+		Two_Factor_Core::notify_user_password_reset( $user );
+		remove_filter( 'lostpassword_url', $filter );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertStringContainsString( 'To pick a new password, please visit ' . $custom_url, $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( 'wp-login.php', $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( '&#038;', $mailer->mock_sent[0]['body'] );
 
 		reset_phpmailer_instance();
 	}
@@ -3015,6 +3069,260 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		// Validate that the Admin still has a session.
 		$this->assertCount( 1, $admin_session_manager->get_all(), 'No admin sessions are present first' );
+	}
+
+	/**
+	 * Validate that the account owner is emailed when their own two-factor settings change,
+	 * regardless of whether that particular change happened to destroy other sessions.
+	 *
+	 * @covers Two_Factor_Core::user_two_factor_options_update
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_user_notified_when_own_two_factor_settings_change() {
+		$user = self::factory()->user->create_and_get();
+		wp_set_current_user( $user->ID );
+		// A real session token is required: once the first call below enables the user's first
+		// provider, current_user_can_update_two_factor_options( 'save' ) requires a two-factor-
+		// validated session for every call after that, or user_two_factor_options_update() bails
+		// out before doing anything -- including sending mail.
+		wp_set_auth_cookie( $user->ID );
+
+		$mailer = tests_retrieve_phpmailer_instance();
+
+		$key              = '_nonce_user_two_factor_options';
+		$nonce            = wp_create_nonce( 'user_two_factor_options' );
+		$_POST[ $key ]    = $nonce;
+		$_REQUEST[ $key ] = $nonce;
+
+		$expected_subject = sprintf( '[%s] Your two-factor authentication settings have changed', get_bloginfo( 'name' ) );
+
+		// Enabling the first provider destroys other sessions.
+		$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array(
+			'Two_Factor_Dummy' => 'Two_Factor_Dummy',
+		);
+		Two_Factor_Core::user_two_factor_options_update( $user->ID );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertContains( $user->user_email, $mailer->mock_sent[0]['to'][0] );
+		$this->assertSame( $expected_subject, $mailer->mock_sent[0]['subject'] );
+		$this->assertStringContainsString( 'Activated: Dummy Method', $mailer->mock_sent[0]['body'] );
+		$this->assertStringContainsString( 'All other open sessions have been logged out.', $mailer->mock_sent[0]['body'] );
+		$this->assertStringContainsString( 'did NOT make this change', $mailer->mock_sent[0]['body'] );
+		reset_phpmailer_instance();
+
+		// Adding a second provider while already enabled does NOT destroy other sessions, so the
+		// email must not claim that it did.
+		$mailer = tests_retrieve_phpmailer_instance();
+		$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array(
+			'Two_Factor_Dummy' => 'Two_Factor_Dummy',
+			'Two_Factor_Email' => 'Two_Factor_Email',
+		);
+		Two_Factor_Core::user_two_factor_options_update( $user->ID );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertStringContainsString( 'Activated: Email', $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( 'logged out', $mailer->mock_sent[0]['body'] );
+		reset_phpmailer_instance();
+
+		// Disabling every provider doesn't destroy other sessions either.
+		$mailer = tests_retrieve_phpmailer_instance();
+		$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array();
+		Two_Factor_Core::user_two_factor_options_update( $user->ID );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertStringContainsString( 'Deactivated: Email, Dummy Method', $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( 'logged out', $mailer->mock_sent[0]['body'] );
+		reset_phpmailer_instance();
+	}
+
+	/**
+	 * Validate that when an administrator changes another user's two-factor settings, the
+	 * notification email goes to the account owner, not the administrator making the change.
+	 *
+	 * @covers Two_Factor_Core::user_two_factor_options_update
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_target_user_notified_when_admin_changes_their_two_factor_settings() {
+		$admin = self::factory()->user->create_and_get( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin->ID );
+
+		$user = self::factory()->user->create_and_get();
+
+		$mailer = tests_retrieve_phpmailer_instance();
+
+		$key              = '_nonce_user_two_factor_options';
+		$nonce            = wp_create_nonce( 'user_two_factor_options' );
+		$_POST[ $key ]    = $nonce;
+		$_REQUEST[ $key ] = $nonce;
+
+		$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array(
+			'Two_Factor_Dummy' => 'Two_Factor_Dummy',
+		);
+		Two_Factor_Core::user_two_factor_options_update( $user->ID );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertContains( $user->user_email, $mailer->mock_sent[0]['to'][0] );
+		$this->assertNotContains( $admin->user_email, $mailer->mock_sent[0]['to'][0] );
+
+		reset_phpmailer_instance();
+	}
+
+	/**
+	 * Validate that the settings-changed notification is sent when the enabled providers change,
+	 * that nothing is sent when they did not, and that the
+	 * `two_factor_notify_user_settings_changed` filter can suppress it.
+	 *
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_settings_changed_notification_sent_and_suppressible() {
+		$user = self::factory()->user->create_and_get();
+
+		$mailer = tests_retrieve_phpmailer_instance();
+
+		$sent = Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array() );
+
+		$this->assertTrue( $sent );
+		$this->assertCount( 1, $mailer->mock_sent );
+		reset_phpmailer_instance();
+
+		// No change in enabled providers -- nothing to notify about.
+		$mailer = tests_retrieve_phpmailer_instance();
+		$sent   = Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array( 'Two_Factor_Dummy' ) );
+		$this->assertFalse( $sent );
+		$this->assertCount( 0, $mailer->mock_sent );
+		reset_phpmailer_instance();
+
+		// A site can opt out of the email via the filter.
+		$suppress = static function () {
+			return false;
+		};
+		add_filter( 'two_factor_notify_user_settings_changed', $suppress );
+
+		$mailer = tests_retrieve_phpmailer_instance();
+		$sent   = Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array() );
+		$this->assertFalse( $sent );
+		$this->assertCount( 0, $mailer->mock_sent );
+		reset_phpmailer_instance();
+
+		remove_filter( 'two_factor_notify_user_settings_changed', $suppress );
+	}
+
+	/**
+	 * Validate that the "sessions logged out" statement is only included when sessions were
+	 * actually destroyed, and that the email does not HTML-escape the username (plain-text email).
+	 *
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_settings_changed_notification_sessions_line_and_plain_username() {
+		$user = self::factory()->user->create_and_get();
+		// WordPress sanitizes logins on insert, so set the characters on the in-memory object instead.
+		$user->user_login = "O'Brien & Co";
+
+		$mailer = tests_retrieve_phpmailer_instance();
+		Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array(), false );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertStringNotContainsString( 'logged out', $mailer->mock_sent[0]['body'] );
+		$this->assertStringContainsString( "O'Brien & Co", $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( '&#039;', $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( '&amp;', $mailer->mock_sent[0]['body'] );
+		reset_phpmailer_instance();
+
+		$mailer = tests_retrieve_phpmailer_instance();
+		Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array(), true );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertStringContainsString( 'logged out', $mailer->mock_sent[0]['body'] );
+		reset_phpmailer_instance();
+	}
+
+	/**
+	 * Validate that when an administrator (not the account owner) makes the change, the email
+	 * uses the administrator wording rather than the self-change "did NOT make this change" text.
+	 *
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_settings_changed_notification_admin_change_wording() {
+		$admin = self::factory()->user->create_and_get( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin->ID );
+
+		$user   = self::factory()->user->create_and_get();
+		$mailer = tests_retrieve_phpmailer_instance();
+
+		Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array(), true );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertStringContainsString( 'made by a site administrator', $mailer->mock_sent[0]['body'] );
+		$this->assertStringNotContainsString( 'did NOT make this change', $mailer->mock_sent[0]['body'] );
+		$this->assertStringContainsString( 'All open sessions have been logged out.', $mailer->mock_sent[0]['body'] );
+		reset_phpmailer_instance();
+	}
+
+	/**
+	 * Send settings-change notifications using the recipient's locale and restore the caller's locale.
+	 *
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_settings_changed_notification_uses_recipient_locale() {
+		$available_locales = array_diff( get_available_languages(), array( get_locale() ) );
+		if ( ! $available_locales ) {
+			$this->markTestSkipped( 'An alternate installed locale is required.' );
+		}
+
+		$user             = self::factory()->user->create_and_get();
+		$recipient_locale = reset( $available_locales );
+		update_user_meta( $user->ID, 'locale', $recipient_locale );
+
+		$caller_locale       = get_locale();
+		$notification_locale = null;
+		$filter              = function ( $email ) use ( &$notification_locale ) {
+			$notification_locale = get_locale();
+			return $email;
+		};
+		add_filter( 'two_factor_settings_changed_email', $filter );
+
+		Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array() );
+
+		remove_filter( 'two_factor_settings_changed_email', $filter );
+
+		$this->assertSame( $recipient_locale, $notification_locale );
+		$this->assertSame( $caller_locale, get_locale() );
+	}
+
+	/**
+	 * Validate that the `two_factor_settings_changed_email` filter can customize the email
+	 * content (recipient, subject, message, headers) without being able to suppress it.
+	 *
+	 * @covers Two_Factor_Core::notify_user_two_factor_settings_changed
+	 */
+	public function test_settings_changed_notification_content_is_filterable() {
+		$user = self::factory()->user->create_and_get();
+
+		$mailer = tests_retrieve_phpmailer_instance();
+
+		add_filter(
+			'two_factor_settings_changed_email',
+			function ( $email, $filtered_user, $added, $removed ) use ( $user ) {
+				$this->assertSame( $user->ID, $filtered_user->ID );
+				$this->assertSame( array( 'Two_Factor_Dummy' ), $added );
+				$this->assertSame( array(), $removed );
+
+				$email['subject'] = 'Custom subject';
+
+				return $email;
+			},
+			10,
+			4
+		);
+
+		Two_Factor_Core::notify_user_two_factor_settings_changed( $user, array( 'Two_Factor_Dummy' ), array() );
+
+		remove_all_filters( 'two_factor_settings_changed_email' );
+
+		$this->assertCount( 1, $mailer->mock_sent );
+		$this->assertSame( 'Custom subject', $mailer->mock_sent[0]['subject'] );
+
+		reset_phpmailer_instance();
 	}
 
 	/**
@@ -4063,64 +4371,181 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @covers Two_Factor_Core::action_revalidate_session
+	 * Store a two-factor login time for the current session.
+	 *
+	 * @param WP_User $user        User that owns the session.
+	 * @param int     $seconds_ago How long ago the session passed two-factor.
 	 */
-	public function test_action_revalidate_session_redirects_when_not_recent() {
-		$user_id = self::factory()->user->create();
-		wp_set_current_user( $user_id );
-		update_user_meta( $user_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Dummy' ) );
-		update_user_meta( $user_id, Two_Factor_Core::PROVIDER_USER_META_KEY, 'Two_Factor_Dummy' );
+	private function set_current_session_two_factor_age( WP_User $user, $seconds_ago ) {
+		wp_set_current_user( $user->ID );
+		wp_set_auth_cookie( $user->ID );
 
-		// Simulate an old session (20 minutes ago)
-		$old_time = time() - ( 20 * MINUTE_IN_SECONDS );
 		Two_Factor_Core::update_current_user_session(
 			array(
 				'two-factor-provider' => 'Two_Factor_Dummy',
-				'two-factor-login'    => $old_time,
+				'two-factor-login'    => time() - $seconds_ago,
 			)
 		);
-
-		$_SERVER['REQUEST_URI'] = '/wp-admin/post.php?post=1&action=edit';
-
-		// Catch the redirect exception
-		$redirected = false;
-		try {
-			Two_Factor_Core::action_revalidate_session( 300, '/custom-redirect/' );
-		} catch ( Two_Factor_Redirect_Exception $e ) {
-			$redirected = true;
-			$location   = $e->getMessage();
-			$this->assertStringContainsString( 'action=revalidate_2fa', $location );
-			$this->assertStringContainsString( 'redirect_to=%2Fcustom-redirect%2F', $location );
-		}
-
-		$this->assertTrue( $redirected, 'Expected wp_safe_redirect to throw Two_Factor_Redirect_Exception.' );
 	}
 
 	/**
+	 * A stale session is sent to the revalidation screen.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 * @covers Two_Factor_Core::get_user_two_factor_revalidate_url
+	 */
+	public function test_action_revalidate_session_redirects_when_not_recent() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, 20 * MINUTE_IN_SECONDS );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 300, '/wp-admin/post.php?post=1&action=edit' );
+			}
+		);
+
+		$this->assertNotNull( $redirect_url, 'Expected a redirect for a stale two-factor session.' );
+		$this->assertStringContainsString( 'action=revalidate_2fa', $redirect_url );
+		$this->assertStringContainsString(
+			'redirect_to=%2Fwp-admin%2Fpost.php%3Fpost%3D1%26action%3Dedit',
+			$redirect_url,
+			'The return URL must be encoded once, or its query args override the revalidate action.'
+		);
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * The current request URI is used as the return URL when none is passed.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_redirects_to_current_request_uri() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, 20 * MINUTE_IN_SECONDS );
+
+		$request_uri            = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : null;
+		$_SERVER['REQUEST_URI'] = '/wp-admin/post-new.php?post_type=page';
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session();
+			}
+		);
+
+		// Restore the global, since other tests build admin URLs from it.
+		if ( null === $request_uri ) {
+			unset( $_SERVER['REQUEST_URI'] );
+		} else {
+			$_SERVER['REQUEST_URI'] = $request_uri;
+		}
+
+		$this->assertNotNull( $redirect_url, 'Expected a redirect for a stale two-factor session.' );
+		$this->assertStringContainsString( 'redirect_to=%2Fwp-admin%2Fpost-new.php%3Fpost_type%3Dpage', $redirect_url );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * A recent session passes without a redirect.
+	 *
 	 * @covers Two_Factor_Core::action_revalidate_session
 	 */
 	public function test_action_revalidate_session_bypasses_when_recent() {
-		$user_id = self::factory()->user->create();
-		wp_set_current_user( $user_id );
-		update_user_meta( $user_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Dummy' ) );
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, MINUTE_IN_SECONDS );
 
-		// Simulate a recent session (1 minute ago)
-		$recent_time = time() - MINUTE_IN_SECONDS;
-		Two_Factor_Core::update_current_user_session(
-			array(
-				'two-factor-provider' => 'Two_Factor_Dummy',
-				'two-factor-login'    => $recent_time,
-			)
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 300 );
+			}
 		);
 
-		// Should not throw an exception (no redirect)
-		$exception = false;
-		try {
-			Two_Factor_Core::action_revalidate_session( 300 );
-		} catch ( Two_Factor_Redirect_Exception $e ) {
-			$exception = true;
-		}
+		$this->assertNull( $redirect_url, 'A session verified a minute ago should not be redirected.' );
 
-		$this->assertFalse( $exception, 'Expected no redirect for a recent session.' );
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * An empty time window falls back to the five minute default instead of always redirecting.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_uses_default_window_when_empty() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, MINUTE_IN_SECONDS );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 0 );
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A zero or empty window must not force revalidation of a recent session.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * The existing revalidate time filter can turn the check off.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_respects_revalidate_time_filter() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, 20 * MINUTE_IN_SECONDS );
+
+		$filter = static function () {
+			return 0;
+		};
+		add_filter( 'two_factor_revalidate_time', $filter );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session();
+			}
+		);
+
+		remove_filter( 'two_factor_revalidate_time', $filter );
+
+		$this->assertNull( $redirect_url, 'A falsey two_factor_revalidate_time value should skip revalidation.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Users without two-factor get no redirect, matching the plugin's other gates.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_skips_users_without_two_factor() {
+		$user = $this->get_dummy_user( array() );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session();
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A user without two-factor must not be redirected.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Logged out requests are never redirected.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_skips_logged_out_users() {
+		wp_set_current_user( 0 );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 0 );
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A logged out request must not be redirected.' );
 	}
 }
