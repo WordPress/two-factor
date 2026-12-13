@@ -4369,4 +4369,183 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'Settings', $first );
 		$this->assertStringContainsString( 'options-general.php', $first );
 	}
+
+	/**
+	 * Store a two-factor login time for the current session.
+	 *
+	 * @param WP_User $user        User that owns the session.
+	 * @param int     $seconds_ago How long ago the session passed two-factor.
+	 */
+	private function set_current_session_two_factor_age( WP_User $user, $seconds_ago ) {
+		wp_set_current_user( $user->ID );
+		wp_set_auth_cookie( $user->ID );
+
+		Two_Factor_Core::update_current_user_session(
+			array(
+				'two-factor-provider' => 'Two_Factor_Dummy',
+				'two-factor-login'    => time() - $seconds_ago,
+			)
+		);
+	}
+
+	/**
+	 * A stale session is sent to the revalidation screen.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 * @covers Two_Factor_Core::get_user_two_factor_revalidate_url
+	 */
+	public function test_action_revalidate_session_redirects_when_not_recent() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, 20 * MINUTE_IN_SECONDS );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 300, '/wp-admin/post.php?post=1&action=edit' );
+			}
+		);
+
+		$this->assertNotNull( $redirect_url, 'Expected a redirect for a stale two-factor session.' );
+		$this->assertStringContainsString( 'action=revalidate_2fa', $redirect_url );
+		$this->assertStringContainsString(
+			'redirect_to=%2Fwp-admin%2Fpost.php%3Fpost%3D1%26action%3Dedit',
+			$redirect_url,
+			'The return URL must be encoded once, or its query args override the revalidate action.'
+		);
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * The current request URI is used as the return URL when none is passed.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_redirects_to_current_request_uri() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, 20 * MINUTE_IN_SECONDS );
+
+		$request_uri            = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : null;
+		$_SERVER['REQUEST_URI'] = '/wp-admin/post-new.php?post_type=page';
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session();
+			}
+		);
+
+		// Restore the global, since other tests build admin URLs from it.
+		if ( null === $request_uri ) {
+			unset( $_SERVER['REQUEST_URI'] );
+		} else {
+			$_SERVER['REQUEST_URI'] = $request_uri;
+		}
+
+		$this->assertNotNull( $redirect_url, 'Expected a redirect for a stale two-factor session.' );
+		$this->assertStringContainsString( 'redirect_to=%2Fwp-admin%2Fpost-new.php%3Fpost_type%3Dpage', $redirect_url );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * A recent session passes without a redirect.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_bypasses_when_recent() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, MINUTE_IN_SECONDS );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 300 );
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A session verified a minute ago should not be redirected.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * An empty time window falls back to the five minute default instead of always redirecting.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_uses_default_window_when_empty() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, MINUTE_IN_SECONDS );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 0 );
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A zero or empty window must not force revalidation of a recent session.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * The existing revalidate time filter can turn the check off.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_respects_revalidate_time_filter() {
+		$user = $this->get_dummy_user();
+		$this->set_current_session_two_factor_age( $user, 20 * MINUTE_IN_SECONDS );
+
+		$filter = static function () {
+			return 0;
+		};
+		add_filter( 'two_factor_revalidate_time', $filter );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session();
+			}
+		);
+
+		remove_filter( 'two_factor_revalidate_time', $filter );
+
+		$this->assertNull( $redirect_url, 'A falsey two_factor_revalidate_time value should skip revalidation.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Users without two-factor get no redirect, matching the plugin's other gates.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_skips_users_without_two_factor() {
+		$user = $this->get_dummy_user( array() );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session();
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A user without two-factor must not be redirected.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Logged out requests are never redirected.
+	 *
+	 * @covers Two_Factor_Core::action_revalidate_session
+	 */
+	public function test_action_revalidate_session_skips_logged_out_users() {
+		wp_set_current_user( 0 );
+
+		$redirect_url = $this->do_redirect_callable(
+			function () {
+				Two_Factor_Core::action_revalidate_session( 0 );
+			}
+		);
+
+		$this->assertNull( $redirect_url, 'A logged out request must not be redirected.' );
+	}
 }

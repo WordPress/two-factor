@@ -159,6 +159,8 @@ class Two_Factor_Core {
 		add_action( 'admin_init', array( __CLASS__, 'add_privacy_policy_content' ) );
 		add_filter( 'two_factor_providers', array( __CLASS__, 'enable_dummy_method_for_debug' ) );
 
+		add_action( 'two_factor_revalidate_session', array( __CLASS__, 'action_revalidate_session' ), 10, 2 );
+
 		// Add Settings link to plugin action links.
 		add_filter( 'plugin_action_links_' . plugin_basename( TWO_FACTOR_DIR . 'two-factor.php' ), array( __CLASS__, 'add_settings_action_link' ) );
 
@@ -529,16 +531,23 @@ class Two_Factor_Core {
 	 * Get the two-factor revalidate URL.
 	 *
 	 * @since 0.9.0
+	 * @since 0.18.0 Added the `$redirect_to` parameter.
 	 *
-	 * @param bool $interim If the URL should load the interim login iframe modal.
+	 * @param bool   $interim     If the URL should load the interim login iframe modal.
+	 * @param string $redirect_to Optional URL to return to after revalidation.
 	 * @return string
 	 */
-	public static function get_user_two_factor_revalidate_url( $interim = false ) {
+	public static function get_user_two_factor_revalidate_url( $interim = false, $redirect_to = '' ) {
 		$args = array(
 			'action' => 'revalidate_2fa',
 		);
 		if ( $interim ) {
 			$args['interim-login'] = 1;
+		}
+		if ( ! empty( $redirect_to ) ) {
+			// login_url() runs urlencode_deep() on the params, which encodes this once.
+			// add_query_arg() does not encode values, so passing a pre-encoded URL to it breaks the query.
+			$args['redirect_to'] = $redirect_to;
 		}
 
 		return self::login_url( $args );
@@ -604,6 +613,60 @@ class Two_Factor_Core {
 			 */
 			do_action( 'two_factor_user_settings_action', $user_id, $action );
 		}
+	}
+
+	/**
+	 * Require a recent Two Factor session.
+	 *
+	 * Triggers a redirect to the two-factor revalidation screen if the current session
+	 * hasn't been validated within the specified time window.
+	 *
+	 * Call this on a page load, such as from `admin_init` or `template_redirect`. It ends
+	 * the request with a redirect, so it is not suitable for REST API or AJAX responses.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param int    $time_window The grace period in seconds. Default 300 (5 minutes). Empty or invalid values use the default.
+	 * @param string $redirect_to The URL to redirect back to after revalidation. Defaults to the current request URI.
+	 *
+	 * @return void
+	 */
+	public static function action_revalidate_session( $time_window = 300, $redirect_to = '' ) {
+		if ( ! is_user_logged_in() || ! self::is_user_using_two_factor() ) {
+			return;
+		}
+
+		$time_window = (int) $time_window;
+		if ( $time_window <= 0 ) {
+			$time_window = 5 * MINUTE_IN_SECONDS;
+		}
+
+		/**
+		 * Filter the grace window for the two_factor_revalidate_session action.
+		 *
+		 * Return a falsey value to skip the revalidation check entirely, matching the
+		 * behaviour of the same filter in current_user_can_update_two_factor_options().
+		 *
+		 * @param int    $time_window Grace window in seconds.
+		 * @param int    $user_id     Current user ID.
+		 * @param string $context     Always 'revalidate' for this action.
+		 */
+		$time_window = (int) apply_filters( 'two_factor_revalidate_time', $time_window, get_current_user_id(), 'revalidate' );
+		if ( ! $time_window ) {
+			return;
+		}
+
+		$last_2fa = self::is_current_user_session_two_factor();
+		if ( $last_2fa && ( time() - $last_2fa ) <= $time_window ) {
+			return;
+		}
+
+		if ( empty( $redirect_to ) && isset( $_SERVER['REQUEST_URI'] ) ) {
+			$redirect_to = esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) );
+		}
+
+		wp_safe_redirect( self::get_user_two_factor_revalidate_url( false, $redirect_to ) );
+		exit;
 	}
 
 	/**
