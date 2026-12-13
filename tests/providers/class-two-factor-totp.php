@@ -14,9 +14,25 @@
  */
 class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 
+	/**
+	 * Shared token test vector seed.
+	 *
+	 * @var string
+	 */
 	private static $token = '12345678901234567890';
-	private static $step  = 30;
 
+	/**
+	 * TOTP step size used for RFC vectors.
+	 *
+	 * @var int
+	 */
+	private static $step = 30;
+
+	/**
+	 * RFC test vectors keyed by timestamp.
+	 *
+	 * @var array<int, array<int, string>>
+	 */
 	private static $vectors = array(
 		59          => array( '94287082', '46119246', '90693936' ),
 		1111111109  => array( '07081804', '68084774', '25091201' ),
@@ -97,6 +113,22 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	public function test_generate_qr_code_url() {
 		$user     = new WP_User( self::factory()->user->create() );
 		$expected = 'otpauth://totp/Test%20Blog%3A' . rawurlencode( $user->user_login ) . '?secret=my%20secret%20key&issuer=Test%20Blog';
+		$actual   = $this->provider->generate_qr_code_url( $user, 'my secret key' );
+
+		$this->assertSame( $expected, $actual );
+	}
+
+	/**
+	 * Verify QR code URL generation uses the site title as text, not as escaped HTML.
+	 *
+	 * @covers Two_Factor_Totp::generate_qr_code_url
+	 */
+	public function test_generate_qr_code_url_decodes_site_title() {
+		update_option( 'blogname', 'Tom & Jerry\'s "Blog"' );
+
+		$user     = new WP_User( self::factory()->user->create() );
+		$issuer   = rawurlencode( 'Tom & Jerry\'s "Blog"' );
+		$expected = 'otpauth://totp/' . $issuer . '%3A' . rawurlencode( $user->user_login ) . '?secret=my%20secret%20key&issuer=' . $issuer;
 		$actual   = $this->provider->generate_qr_code_url( $user, 'my secret key' );
 
 		$this->assertSame( $expected, $actual );
@@ -208,10 +240,55 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	 * @covers Two_Factor_Totp::is_valid_key
 	 */
 	public function test_is_valid_key() {
-		$this->assertTrue( $this->provider->is_valid_key( 'ABC234' ), 'Base32 chars are valid' );
+		$this->assertTrue( $this->provider->is_valid_key( $this->provider->generate_key() ), 'Generated keys are valid' );
+		$this->assertTrue( $this->provider->is_valid_key( str_repeat( 'ABC234', 6 ) ), 'Base32 chars are valid' );
 		$this->assertFalse( $this->provider->is_valid_key( '' ), 'Empty string is invalid' );
-		$this->assertFalse( $this->provider->is_valid_key( 'abc233' ), 'Lowercase chars are invalid' );
-		$this->assertFalse( $this->provider->is_valid_key( 'has a space' ), 'Spaces not allowed' );
+		$this->assertFalse( $this->provider->is_valid_key( str_repeat( 'abc234', 6 ) ), 'Lowercase chars are invalid' );
+		$this->assertFalse( $this->provider->is_valid_key( str_repeat( 'ABC 234', 6 ) ), 'Spaces not allowed' );
+		$this->assertFalse( $this->provider->is_valid_key( str_repeat( 'A', 32 ) . "\n" ), 'Trailing newline not allowed' );
+		$this->assertFalse( $this->provider->is_valid_key( null ), 'Non-strings are invalid' );
+	}
+
+	/**
+	 * Verify key validation enforces the decoded secret length.
+	 *
+	 * @covers Two_Factor_Totp::is_valid_key
+	 */
+	public function test_is_valid_key_length() {
+		$this->assertFalse( $this->provider->is_valid_key( 'A' ), 'A single character decodes to nothing' );
+		$this->assertFalse( $this->provider->is_valid_key( 'ABC234' ), 'Short keys are invalid' );
+		$this->assertFalse( $this->provider->is_valid_key( str_repeat( 'A', 31 ) ), '31 characters is only 19 bytes' );
+		$this->assertTrue( $this->provider->is_valid_key( str_repeat( 'A', 32 ) ), '32 characters is exactly 20 bytes' );
+		$this->assertTrue( $this->provider->is_valid_key( str_repeat( 'A', 206 ) ), '206 characters is exactly 128 bytes' );
+		$this->assertFalse( $this->provider->is_valid_key( str_repeat( 'A', 207 ) ), '207 characters is over the 128-byte cap' );
+
+		// The length check must agree with what base32_decode() actually produces.
+		for ( $length = 1; $length <= 210; $length++ ) {
+			$key   = str_repeat( 'A', $length );
+			$bytes = strlen( $this->provider->base32_decode( $key ) );
+
+			$this->assertSame(
+				$bytes >= Two_Factor_Totp::MIN_KEY_BYTES && $bytes <= Two_Factor_Totp::MAX_KEY_BYTES,
+				$this->provider->is_valid_key( $key ),
+				"Key of {$length} characters"
+			);
+		}
+	}
+
+	/**
+	 * Verify a short key stored before the length check was added still works at login.
+	 *
+	 * @covers Two_Factor_Totp::validate_code_for_user
+	 */
+	public function test_short_stored_key_still_validates() {
+		$user = new WP_User( self::factory()->user->create() );
+		$key  = 'JBSWY3DPEHPK3PXP'; // 10 bytes.
+
+		$this->assertFalse( $this->provider->is_valid_key( $key ), 'Key is too short to set up today' );
+
+		$this->provider->set_user_totp_key( $user->ID, $key );
+
+		$this->assertTrue( $this->provider->validate_code_for_user( $user, $this->provider->calc_totp( $key ) ) );
 	}
 
 	/**
@@ -329,6 +406,8 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify SHA-1 test vectors generate the expected TOTP values.
+	 *
 	 * @covers Two_Factor_Totp::calc_totp
 	 */
 	public function test_sha1_generate() {
@@ -348,6 +427,8 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify SHA-1 generated codes authenticate successfully.
+	 *
 	 * @covers Two_Factor_Totp::is_valid_authcode
 	 * @covers Two_Factor_Totp::calc_totp
 	 */
@@ -368,6 +449,8 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify SHA-256 test vectors generate the expected TOTP values.
+	 *
 	 * @covers Two_Factor_Totp::calc_totp
 	 */
 	public function test_sha256_generate() {
@@ -387,6 +470,8 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify SHA-256 generated codes authenticate successfully.
+	 *
 	 * @covers Two_Factor_Totp::is_valid_authcode
 	 * @covers Two_Factor_Totp::calc_totp
 	 */
@@ -407,6 +492,8 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify SHA-512 test vectors generate the expected TOTP values.
+	 *
 	 * @covers Two_Factor_Totp::calc_totp
 	 */
 	public function test_sha512_generate() {
@@ -426,6 +513,8 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify SHA-512 generated codes authenticate successfully.
+	 *
 	 * @covers Two_Factor_Totp::is_valid_authcode
 	 * @covers Two_Factor_Totp::calc_totp
 	 */
@@ -454,7 +543,9 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	 */
 	private function call_pad_secret( $secret, $length ) {
 		$method = new ReflectionMethod( 'Two_Factor_Totp', 'pad_secret' );
-		$method->setAccessible( true );
+		if ( PHP_VERSION_ID < 80100 ) {
+			$method->setAccessible( true );
+		}
 		return $method->invoke( null, $secret, $length );
 	}
 
@@ -494,5 +585,45 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	public function test_pad_secret_zero_length_throws_exception() {
 		$this->expectException( InvalidArgumentException::class );
 		$this->call_pad_secret( 'ABC', 0 );
+	}
+
+	/**
+	 * Verify the TOTP code input enables auto-submit by default.
+	 *
+	 * @covers Two_Factor_Totp::authentication_page
+	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
+	 */
+	public function test_authentication_page_auto_submit_enabled_by_default() {
+		$user = self::factory()->user->create_and_get();
+
+		ob_start();
+		$this->provider->authentication_page( $user );
+		$output = ob_get_clean();
+
+		$this->assertStringNotContainsString( ' data-no-auto-submit', $output );
+	}
+
+	/**
+	 * Verify the two_factor_auto_submit_authcode filter adds the data-no-auto-submit attribute.
+	 *
+	 * @covers Two_Factor_Totp::authentication_page
+	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
+	 */
+	public function test_authentication_page_auto_submit_disabled_via_filter() {
+		$user = self::factory()->user->create_and_get();
+
+		$filter = function () {
+			return false;
+		};
+		add_filter( 'two_factor_auto_submit_authcode', $filter );
+		try {
+			ob_start();
+			$this->provider->authentication_page( $user );
+			$output = ob_get_clean();
+		} finally {
+			remove_filter( 'two_factor_auto_submit_authcode', $filter );
+		}
+
+		$this->assertStringContainsString( ' data-no-auto-submit', $output );
 	}
 }
