@@ -31,8 +31,13 @@
 	text-decoration: none;
 }
 
+/*
+ * Core's `.login *` reset removes the list indent. Restore it and keep the
+ * bullets outside the text, so a long label wraps under its first line
+ * instead of under the bullet.
+ */
 #login .backup-methods-wrap ul {
-	list-style-position: inside;
+	padding-inline-start: 1.5em;
 }
 
 /*
