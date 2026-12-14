@@ -110,6 +110,14 @@ class Two_Factor_Core {
 	private static $app_password_auth_user_ids = array();
 
 	/**
+	 * Parameters of the two-factor challenge currently being rendered by
+	 * login_html(), exposed to providers while they render their prompt.
+	 *
+	 * @var array
+	 */
+	private static $current_login_form_params = array();
+
+	/**
 	 * Set up filters and actions.
 	 *
 	 * @param object $compat A compatibility layer for plugins.
@@ -1295,7 +1303,15 @@ class Two_Factor_Core {
 				<?php } ?>
 				<input type="hidden" name="rememberme"    id="rememberme"    value="<?php echo esc_attr( (string) $rememberme ); ?>">
 
-				<?php $provider->authentication_page( $user ); ?>
+				<?php
+				$previous_login_form_params      = self::$current_login_form_params;
+				self::$current_login_form_params = array(
+					'nonce'       => $login_nonce,
+					'redirect_to' => $redirect_to,
+				);
+				$provider->authentication_page( $user );
+				self::$current_login_form_params = $previous_login_form_params;
+				?>
 		</form>
 
 		<?php
@@ -1363,6 +1379,21 @@ class Two_Factor_Core {
 			login_footer();
 		?>
 		<?php
+	}
+
+	/**
+	 * Get the parameters of the two-factor challenge currently being rendered.
+	 *
+	 * Providers rendering their prompt via login_html() can use this to
+	 * re-enter the pending challenge, e.g. to build a link that returns the
+	 * user to this exact challenge. Empty outside of login_html().
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return array{nonce: string, redirect_to: string}|array Empty array when no challenge is being rendered.
+	 */
+	public static function get_current_login_form_params() {
+		return self::$current_login_form_params;
 	}
 
 	/**

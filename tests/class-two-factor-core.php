@@ -991,6 +991,119 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the emailed login-link flow: a GET carrying the code and a
+	 * valid pending login nonce renders the code form prefilled (without
+	 * consuming the token), and the browser's auto-submitted POST then
+	 * completes the login at the requested redirect_to.
+	 *
+	 * @covers Two_Factor_Core::validate_login_form_2fa
+	 * @covers Two_Factor_Email::authentication_page
+	 */
+	public function test_email_login_link_get_prefills_and_post_completes() {
+		$user        = $this->get_dummy_user( array( 'Two_Factor_Email' => 'Two_Factor_Email' ) );
+		$provider    = Two_Factor_Email::get_instance();
+		$token       = $provider->generate_token( $user->ID );
+		$login_nonce = Two_Factor_Core::create_login_nonce( $user->ID );
+		$this->assertNotFalse( $login_nonce );
+		$redirect_to = home_url( '/my-account/' );
+
+		$original_request = $_REQUEST;
+		$original_post    = $_POST;
+		$original_method  = $_SERVER['REQUEST_METHOD'] ?? null;
+
+		try {
+			// Stage 1: the emailed link is opened (GET) in the same browser.
+			$_SERVER['REQUEST_METHOD']         = 'GET';
+			$_REQUEST['provider']              = 'Two_Factor_Email';
+			$_REQUEST['wp-auth-id']            = (string) $user->ID;
+			$_REQUEST['wp-auth-nonce']         = $login_nonce['key'];
+			$_REQUEST['redirect_to']           = $redirect_to;
+			$_REQUEST['two-factor-email-code'] = $token;
+
+			ob_start();
+			Two_Factor_Core::validate_login_form_2fa( $user, $login_nonce['key'], 'Two_Factor_Email', $redirect_to, false );
+			$form_output = ob_get_clean();
+
+			$this->assertStringContainsString( 'value="' . $token . '"', $form_output, 'The code form should arrive prefilled from the login link.' );
+			$this->assertTrue( $provider->user_has_token( $user->ID ), 'A GET alone must not consume the token.' );
+
+			$this->assertSame( 1, preg_match( '/name="wp-auth-nonce" id="wp-auth-nonce" value="([^"]+)"/', $form_output, $nonce_match ), 'Rendered form should carry a fresh login nonce.' );
+			$fresh_nonce = $nonce_match[1];
+
+			// Stage 2: the login script auto-submits the prefilled form (POST).
+			$_SERVER['REQUEST_METHOD']      = 'POST';
+			$_POST['two-factor-email-code'] = $token;
+
+			$redirect_url = $this->do_redirect_callable(
+				function () use ( $user, $fresh_nonce, $redirect_to ) {
+					Two_Factor_Core::validate_login_form_2fa( $user, $fresh_nonce, 'Two_Factor_Email', $redirect_to, true );
+				}
+			);
+		} finally {
+			$_REQUEST = $original_request;
+			$_POST    = $original_post;
+			if ( null === $original_method ) {
+				unset( $_SERVER['REQUEST_METHOD'] );
+			} else {
+				$_SERVER['REQUEST_METHOD'] = $original_method;
+			}
+		}
+
+		$this->assertSame( $redirect_to, $redirect_url, 'Link login should honor the requested redirect_to.' );
+		$this->assertNotEmpty( $_COOKIE[ AUTH_COOKIE ], 'Auth cookie should be set after link login.' );
+		$this->assertFalse( $provider->user_has_token( $user->ID ), 'The token should be consumed by the completed login.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Verify that opening the emailed login link without a valid pending
+	 * login nonce (e.g. a mail scanner pre-fetch) does not consume the
+	 * token and does not disturb the pending login.
+	 *
+	 * @covers Two_Factor_Core::validate_login_form_2fa
+	 */
+	public function test_email_login_link_get_without_pending_nonce_preserves_token() {
+		$user        = $this->get_dummy_user( array( 'Two_Factor_Email' => 'Two_Factor_Email' ) );
+		$provider    = Two_Factor_Email::get_instance();
+		$token       = $provider->generate_token( $user->ID );
+		$login_nonce = Two_Factor_Core::create_login_nonce( $user->ID );
+		$this->assertNotFalse( $login_nonce );
+
+		$original_request = $_REQUEST;
+		$original_post    = $_POST;
+		$original_method  = $_SERVER['REQUEST_METHOD'] ?? null;
+
+		try {
+			$_SERVER['REQUEST_METHOD']         = 'GET';
+			$_REQUEST['provider']              = 'Two_Factor_Email';
+			$_REQUEST['wp-auth-id']            = (string) $user->ID;
+			$_REQUEST['two-factor-email-code'] = $token;
+
+			$redirect_url = $this->do_redirect_callable(
+				function () use ( $user ) {
+					Two_Factor_Core::validate_login_form_2fa( $user, 'not-the-pending-nonce', 'Two_Factor_Email', '', false );
+				}
+			);
+		} finally {
+			$_REQUEST = $original_request;
+			$_POST    = $original_post;
+			if ( null === $original_method ) {
+				unset( $_SERVER['REQUEST_METHOD'] );
+			} else {
+				$_SERVER['REQUEST_METHOD'] = $original_method;
+			}
+		}
+
+		$this->assertSame( home_url(), $redirect_url, 'An invalid pending nonce should not authenticate.' );
+		$this->assertEmpty( $_COOKIE[ AUTH_COOKIE ] ?? null, 'No auth cookie should be set.' );
+		$this->assertTrue( Two_Factor_Core::verify_login_nonce( $user->ID, $login_nonce['key'] ), 'The pending login should survive a scanner-style fetch.' );
+		$this->assertTrue( $provider->validate_token( $user->ID, $token ), 'The token should remain usable after a nonce-less GET.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
 	 * Verify that revalidation without redirect_to uses the wp-login.php
 	 * capability-based fallback for the final destination.
 	 *

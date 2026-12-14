@@ -272,6 +272,52 @@ class Two_Factor_Email extends Two_Factor_Provider {
 	}
 
 	/**
+	 * Build the one-click login link for a pending two-factor challenge.
+	 *
+	 * The link re-enters the validate_2fa challenge with the code in the
+	 * query string. Opening it only has an effect together with the pending
+	 * login nonce issued for the in-progress login: without a valid nonce
+	 * the token is never consumed and the standard code form is shown
+	 * instead, so a mail scanner pre-fetching the link cannot burn the code.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user  The user the token was generated for.
+	 * @param string  $token The plain-text token.
+	 * @return string The login URL, or an empty string when no pending login nonce is available.
+	 */
+	private function get_login_link( $user, $token ) {
+		$login_params = Two_Factor_Core::get_current_login_form_params();
+
+		$nonce       = $login_params['nonce'] ?? '';
+		$redirect_to = $login_params['redirect_to'] ?? '';
+
+		if ( '' === $nonce ) {
+			// Resend requests and direct calls carry the challenge params in the request.
+			$nonce       = ( isset( $_REQUEST['wp-auth-nonce'] ) && is_scalar( $_REQUEST['wp-auth-nonce'] ) ) ? sanitize_text_field( wp_unslash( (string) $_REQUEST['wp-auth-nonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Re-entered challenge nonce; re-verified by Two_Factor_Core::validate_login_form_2fa() before use.
+			$redirect_to = ! empty( $_REQUEST['redirect_to'] ) ? esc_url_raw( wp_unslash( $_REQUEST['redirect_to'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Re-entered challenge param; re-verified before use.
+		}
+
+		if ( '' === $nonce ) {
+			return '';
+		}
+
+		$link_params = array(
+			'action'                => 'validate_2fa',
+			'provider'              => $this->get_key(),
+			'wp-auth-id'            => $user->ID,
+			'wp-auth-nonce'         => $nonce,
+			'two-factor-email-code' => $token,
+		);
+
+		if ( '' !== $redirect_to ) {
+			$link_params['redirect_to'] = $redirect_to;
+		}
+
+		return Two_Factor_Core::login_url( $link_params );
+	}
+
+	/**
 	 * Generate and email the user token.
 	 *
 	 * @since 0.1-dev
@@ -293,6 +339,8 @@ class Two_Factor_Email extends Two_Factor_Provider {
 			)
 		);
 
+		$login_link = $this->get_login_link( $user, $token );
+
 		$message_parts = array(
 			__( 'Please complete the login by entering the verification code below:', 'two-factor' ),
 			$token,
@@ -308,6 +356,14 @@ class Two_Factor_Email extends Two_Factor_Provider {
 				$user->user_login
 			),
 		);
+
+		if ( '' !== $login_link ) {
+			$message_parts[] = sprintf(
+				/* translators: %s: login link that completes sign-in in the same browser. */
+				__( 'If you started this login in the same browser, you can finish signing in with this link instead of typing the code: %s', 'two-factor' ),
+				$login_link
+			);
+		}
 
 		$message = wp_strip_all_tags( implode( "\n\n", $message_parts ) );
 
@@ -383,6 +439,17 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		$token_length      = $this->get_token_length();
 		$token_placeholder = str_repeat( 'X', $token_length );
 
+		// Prefill the code when arriving via the emailed login link (a GET
+		// request carrying the code). The login script then auto-submits the
+		// form; on a failed POST re-render the field stays empty. A GET
+		// alone never consumes the token.
+		$is_get_request = isset( $_SERVER['REQUEST_METHOD'] ) && 'GET' === strtoupper( sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_METHOD'] ) ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- REQUEST_METHOD is not user input.
+		$prefill_code   = '';
+		if ( $is_get_request ) {
+			$sanitized_code = $this->sanitize_code_from_request( 'two-factor-email-code', $token_length );
+			$prefill_code   = false === $sanitized_code ? '' : $sanitized_code;
+		}
+
 		require_once ABSPATH . '/wp-admin/includes/template.php';
 		?>
 		<?php
@@ -398,7 +465,7 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		?>
 		<p>
 			<label for="authcode"><?php esc_html_e( 'Verification Code:', 'two-factor' ); ?></label>
-			<input type="text" inputmode="numeric" name="two-factor-email-code" id="authcode" class="input authcode" value="" size="20" pattern="[0-9 ]*" autocomplete="one-time-code" placeholder="<?php echo esc_attr( $token_placeholder ); ?>" data-digits="<?php echo esc_attr( (string) $token_length ); ?>"<?php echo esc_attr( $this->is_authcode_auto_submit_enabled() ? '' : ' data-no-auto-submit' ); ?>>
+			<input type="text" inputmode="numeric" name="two-factor-email-code" id="authcode" class="input authcode" value="<?php echo esc_attr( $prefill_code ); ?>" size="20" pattern="[0-9 ]*" autocomplete="one-time-code" placeholder="<?php echo esc_attr( $token_placeholder ); ?>" data-digits="<?php echo esc_attr( (string) $token_length ); ?>"<?php echo esc_attr( $this->is_authcode_auto_submit_enabled() ? '' : ' data-no-auto-submit' ); ?>>
 		</p>
 		<?php
 		/** This action is documented in providers/class-two-factor-backup-codes.php */
