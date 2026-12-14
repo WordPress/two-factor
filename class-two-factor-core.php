@@ -1526,13 +1526,14 @@ class Two_Factor_Core {
 		// Mirror the freshly issued cookie into the current request so the
 		// request that created the nonce can immediately verify it, exactly
 		// as the browser will on its next request.
+		// phpcs:ignore WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- Same as above: uncacheable login flow; the mirror only applies to this request.
 		$_COOKIE[ self::CHALLENGE_COOKIE ] = $challenge;
 
 		if ( headers_sent() ) {
 			return;
 		}
 
-		setcookie(
+		setcookie( // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.cookies_setcookie -- The cookie belongs to the uncacheable wp-login.php flow and must be HttpOnly, so client-side JS cannot set it.
 			self::CHALLENGE_COOKIE,
 			$challenge,
 			array(
@@ -1560,6 +1561,7 @@ class Two_Factor_Core {
 			return false;
 		}
 
+		// phpcs:ignore WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Read during the uncacheable wp-login.php flow; the raw value is only compared (hash_equals) against the stored wp_hash() of the challenge, never used elsewhere.
 		$challenge = isset( $_COOKIE[ self::CHALLENGE_COOKIE ] ) ? (string) $_COOKIE[ self::CHALLENGE_COOKIE ] : '';
 
 		if ( '' === $challenge ) {
