@@ -99,6 +99,24 @@ class Tests_Two_Factor_Enforcement extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The all users pseudo-role covers roles added after it was saved, and users with no role.
+	 *
+	 * @covers ::two_factor_user_has_enforced_role
+	 */
+	public function test_all_users_covers_roles_added_later() {
+		update_option( 'two_factor_enforced_roles', array( 'two_factor_all_users' ) );
+		add_role( 'two_factor_test_role', 'Test Role' ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.custom_role_add_role -- Test only.
+
+		$new_role = self::factory()->user->create( array( 'role' => 'two_factor_test_role' ) );
+		$no_role  = self::factory()->user->create( array( 'role' => '' ) );
+
+		$this->assertSame( array( 'Two_Factor_Email' ), Two_Factor_Core::get_enabled_providers_for_user( $new_role ) );
+		$this->assertSame( array( 'Two_Factor_Email' ), Two_Factor_Core::get_enabled_providers_for_user( $no_role ) );
+
+		remove_role( 'two_factor_test_role' );
+	}
+
+	/**
 	 * New users in an enforced role are enrolled with Email at registration.
 	 *
 	 * @covers ::two_factor_force_on_user_register
