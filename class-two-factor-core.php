@@ -2007,7 +2007,21 @@ class Two_Factor_Core {
 			return;
 		}
 
+		// Fall back to the 'redirect' field carried through from the original
+		// login form (e.g. WooCommerce) when 'redirect_to' is empty. This runs
+		// before get_login_redirect_fallback() so the login_redirect filter
+		// inside it can still override, while the capability-based default
+		// (admin/profile) no longer masks a carried-through redirect.
+		if ( empty( $redirect_to ) ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified in verify_login_nonce() before any use; host validated by wp_safe_redirect() below.
+			$posted_redirect = ( isset( $_POST['redirect'] ) && is_scalar( $_POST['redirect'] ) ) ? esc_url_raw( wp_unslash( (string) $_POST['redirect'] ) ) : '';
+			if ( '' !== $posted_redirect ) {
+				$redirect_to = $posted_redirect;
+			}
+		}
+
 		$redirect_to = self::get_login_redirect_fallback( $redirect_to, $user );
+
 		wp_safe_redirect( $redirect_to );
 		exit;
 	}

@@ -4579,4 +4579,63 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'name="added_by_filter" value="added"', $output );
 		$this->assertStringNotContainsString( 'name="remove_me"', $output );
 	}
+
+	/**
+	 * When 'redirect_to' is empty, validation falls back to the 'redirect'
+	 * field carried through from the original login form (e.g. WooCommerce),
+	 * instead of the default admin redirect.
+	 *
+	 * @covers Two_Factor_Core::_login_form_validate_2fa
+	 */
+	public function test_login_form_validate_2fa_uses_post_redirect_when_redirect_to_empty() {
+		$user              = $this->get_dummy_user( array( 'Two_Factor_Dummy' => 'Two_Factor_Dummy' ) );
+		$original_post     = $_POST;
+		$_POST['redirect'] = '/my-account/';
+
+		try {
+			$login_nonce = Two_Factor_Core::create_login_nonce( $user->ID );
+			$this->assertNotFalse( $login_nonce );
+
+			$redirect_url = $this->do_redirect_callable(
+				function () use ( $user, $login_nonce ) {
+					Two_Factor_Core::_login_form_validate_2fa( $user, $login_nonce['key'], 'Two_Factor_Dummy', '', true );
+				}
+			);
+		} finally {
+			$_POST = $original_post;
+		}
+
+		$this->assertNotNull( $redirect_url, 'Expected a redirect after successful 2FA validation.' );
+		$this->assertStringContainsString( '/my-account/', $redirect_url );
+		$this->assertStringNotContainsString( 'wp-admin', $redirect_url );
+	}
+
+	/**
+	 * An explicit 'redirect_to' still takes precedence over the carried
+	 * through 'redirect' field.
+	 *
+	 * @covers Two_Factor_Core::_login_form_validate_2fa
+	 */
+	public function test_login_form_validate_2fa_redirect_to_takes_precedence_over_post_redirect() {
+		$user              = $this->get_dummy_user( array( 'Two_Factor_Dummy' => 'Two_Factor_Dummy' ) );
+		$original_post     = $_POST;
+		$_POST['redirect'] = '/my-account/';
+
+		try {
+			$login_nonce = Two_Factor_Core::create_login_nonce( $user->ID );
+			$this->assertNotFalse( $login_nonce );
+
+			$redirect_url = $this->do_redirect_callable(
+				function () use ( $user, $login_nonce ) {
+					Two_Factor_Core::_login_form_validate_2fa( $user, $login_nonce['key'], 'Two_Factor_Dummy', home_url( '/checkout/' ), true );
+				}
+			);
+		} finally {
+			$_POST = $original_post;
+		}
+
+		$this->assertNotNull( $redirect_url, 'Expected a redirect after successful 2FA validation.' );
+		$this->assertStringContainsString( '/checkout/', $redirect_url );
+		$this->assertStringNotContainsString( '/my-account/', $redirect_url );
+	}
 }
