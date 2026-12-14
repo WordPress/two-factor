@@ -291,24 +291,40 @@ class Two_Factor_Email extends Two_Factor_Provider {
 
 		$nonce       = $login_params['nonce'] ?? '';
 		$redirect_to = $login_params['redirect_to'] ?? '';
+		$action      = $login_params['action'] ?? '';
 
 		if ( '' === $nonce ) {
 			// Resend requests and direct calls carry the challenge params in the request.
 			$nonce       = ( isset( $_REQUEST['wp-auth-nonce'] ) && is_scalar( $_REQUEST['wp-auth-nonce'] ) ) ? sanitize_text_field( wp_unslash( (string) $_REQUEST['wp-auth-nonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Re-entered challenge nonce; re-verified by Two_Factor_Core::validate_login_form_2fa() before use.
 			$redirect_to = ! empty( $_REQUEST['redirect_to'] ) ? esc_url_raw( wp_unslash( $_REQUEST['redirect_to'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Re-entered challenge param; re-verified before use.
+			$action      = 'validate_2fa';
 		}
 
 		if ( '' === $nonce ) {
 			return '';
 		}
 
+		// The link only works for the interactive login challenge: session
+		// revalidation uses a different nonce scheme, so its emailed link
+		// would redirect away from the revalidation form. The code itself is
+		// still valid there.
+		if ( 'validate_2fa' !== $action ) {
+			return '';
+		}
+
 		$link_params = array(
-			'action'                => 'validate_2fa',
+			'action'                => $action,
 			'provider'              => $this->get_key(),
 			'wp-auth-id'            => $user->ID,
 			'wp-auth-nonce'         => $nonce,
 			'two-factor-email-code' => $token,
 		);
+
+		// Preserve the Remember Me choice, mirroring how the login form and
+		// the alternative-provider links carry it.
+		if ( ! empty( $login_params['rememberme'] ) ) {
+			$link_params['rememberme'] = 1;
+		}
 
 		if ( '' !== $redirect_to ) {
 			$link_params['redirect_to'] = $redirect_to;
@@ -494,7 +510,13 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		}
 
 		if ( isset( $_REQUEST[ self::INPUT_NAME_RESEND_CODE ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- non-destructive option that relies on user state.
-			$this->generate_and_email_token( $user );
+			// Do not email here: the challenge re-render that follows still
+			// rotates the pending login nonce, which would invalidate the
+			// emailed link before it is ever opened. Dropping the token makes
+			// the re-render email a fresh code whose one-click link embeds
+			// the fresh, still-valid nonce.
+			$this->delete_token( $user->ID );
+
 			return true;
 		}
 

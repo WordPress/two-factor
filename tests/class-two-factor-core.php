@@ -1104,6 +1104,162 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the emailed login link cannot complete a login from a browser
+	 * that never received the challenge cookie (a mail scanner pre-fetch, a
+	 * copied URL, another device): the request is redirected home without
+	 * consuming the token or rotating the pending login nonce, and the
+	 * browser holding the cookie can still finish the login.
+	 *
+	 * @covers Two_Factor_Core::validate_login_form_2fa
+	 * @covers Two_Factor_Core::create_login_nonce
+	 */
+	public function test_email_login_link_fails_without_challenge_cookie() {
+		$user        = $this->get_dummy_user( array( 'Two_Factor_Email' => 'Two_Factor_Email' ) );
+		$provider    = Two_Factor_Email::get_instance();
+		$token       = $provider->generate_token( $user->ID );
+		$login_nonce = Two_Factor_Core::create_login_nonce( $user->ID );
+		$this->assertNotFalse( $login_nonce );
+
+		$challenge_cookie = $_COOKIE[ Two_Factor_Core::CHALLENGE_COOKIE ] ?? '';
+		$this->assertNotEmpty( $challenge_cookie, 'Creating a login nonce should issue a challenge cookie.' );
+
+		$original_request = $_REQUEST;
+		$original_post    = $_POST;
+		$original_cookie  = $_COOKIE;
+		$original_method  = $_SERVER['REQUEST_METHOD'] ?? null;
+
+		try {
+			// Simulate a browser that never saw the challenge (mail scanner).
+			unset( $_COOKIE[ Two_Factor_Core::CHALLENGE_COOKIE ] );
+			$_SERVER['REQUEST_METHOD']         = 'GET';
+			$_REQUEST['provider']              = 'Two_Factor_Email';
+			$_REQUEST['wp-auth-id']            = (string) $user->ID;
+			$_REQUEST['wp-auth-nonce']         = $login_nonce['key'];
+			$_REQUEST['two-factor-email-code'] = $token;
+
+			$redirect_url = $this->do_redirect_callable(
+				function () use ( $user, $login_nonce, $token ) {
+					Two_Factor_Core::validate_login_form_2fa( $user, $login_nonce['key'], 'Two_Factor_Email', '', false );
+				}
+			);
+		} finally {
+			$_REQUEST = $original_request;
+			$_POST    = $original_post;
+			$_COOKIE  = $original_cookie;
+			if ( null === $original_method ) {
+				unset( $_SERVER['REQUEST_METHOD'] );
+			} else {
+				$_SERVER['REQUEST_METHOD'] = $original_method;
+			}
+		}
+
+		$this->assertSame( home_url(), $redirect_url, 'A request without the challenge cookie must not proceed.' );
+		$this->assertEmpty( $_COOKIE[ AUTH_COOKIE ] ?? null, 'No auth cookie should be set.' );
+		$this->assertTrue( $provider->user_has_token( $user->ID ), 'The token must not be consumed without the challenge cookie.' );
+		$this->assertTrue(
+			Two_Factor_Core::verify_login_nonce( $user->ID, $login_nonce['key'] ),
+			'The pending login nonce must not be rotated or deleted by the rejected request.'
+		);
+
+		// The browser holding the challenge cookie can still complete the login.
+		$_SERVER['REQUEST_METHOD']         = 'POST';
+		$_POST['two-factor-email-code']    = $token;
+		$_REQUEST['two-factor-email-code'] = $token;
+
+		$redirect_url = $this->do_redirect_callable(
+			function () use ( $user, $login_nonce ) {
+				Two_Factor_Core::validate_login_form_2fa( $user, $login_nonce['key'], 'Two_Factor_Email', '', true );
+			}
+		);
+
+		unset( $_SERVER['REQUEST_METHOD'], $_POST['two-factor-email-code'] );
+
+		$this->assertSame( admin_url( 'profile.php' ), $redirect_url, 'The same-browser POST should complete the login.' );
+		$this->assertFalse( $provider->user_has_token( $user->ID ), 'The token should be consumed by the same-browser login.' );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Verify that a Resend Code request emails a fresh token whose one-click
+	 * link embeds the login nonce the response renders with (not the
+	 * pre-rotation nonce), carries the Remember Me choice, and that opening
+	 * the resent link in the same browser proceeds to the prefilled form.
+	 *
+	 * @covers Two_Factor_Email::pre_process_authentication
+	 * @covers Two_Factor_Email::get_login_link
+	 * @covers Two_Factor_Core::validate_login_form_2fa
+	 */
+	public function test_resend_code_email_contains_working_one_click_link() {
+		$user      = $this->get_dummy_user( array( 'Two_Factor_Email' => 'Two_Factor_Email' ) );
+		$provider  = Two_Factor_Email::get_instance();
+		$old_token = $provider->generate_token( $user->ID );
+		$old_nonce = Two_Factor_Core::create_login_nonce( $user->ID );
+		$this->assertNotFalse( $old_nonce );
+
+		$original_request = $_REQUEST;
+		$original_post    = $_POST;
+		$original_method  = $_SERVER['REQUEST_METHOD'] ?? null;
+
+		try {
+			reset_phpmailer_instance();
+
+			// Stage 1: the Resend Code POST.
+			$_SERVER['REQUEST_METHOD']                            = 'POST';
+			$_REQUEST['provider']                                 = 'Two_Factor_Email';
+			$_REQUEST['wp-auth-id']                               = (string) $user->ID;
+			$_REQUEST['wp-auth-nonce']                            = $old_nonce['key'];
+			$_REQUEST['rememberme']                               = '1';
+			$_REQUEST[ Two_Factor_Email::INPUT_NAME_RESEND_CODE ] = '1';
+
+			ob_start();
+			Two_Factor_Core::validate_login_form_2fa( $user, $old_nonce['key'], 'Two_Factor_Email', '', true );
+			$rendered = ob_get_clean();
+
+			$mailer = tests_retrieve_phpmailer_instance();
+			$this->assertCount( 1, $mailer->mock_sent, 'The resend request should email exactly one message.' );
+			$this->assertStringNotContainsString( $old_token, $mailer->mock_sent[0]['body'], 'The resent email should carry a fresh token.' );
+
+			$this->assertSame( 1, preg_match( '/wp-auth-nonce=([a-f0-9]{64})/', $mailer->mock_sent[0]['body'], $nonce_match ), 'The resent email should contain a one-click link.' );
+			$new_nonce = $nonce_match[1];
+			$this->assertNotSame( $old_nonce['key'], $new_nonce, 'The resent link must embed the nonce the response renders with, not the pre-rotation nonce.' );
+			$this->assertStringContainsString( 'rememberme=1', $mailer->mock_sent[0]['body'], 'The resent link should carry the Remember Me choice.' );
+
+			$this->assertSame( 1, preg_match( '/two-factor-email-code=([a-z0-9]+)/', $mailer->mock_sent[0]['body'], $token_match ), 'The resent link should carry the fresh token.' );
+			$new_token = $token_match[1];
+
+			$this->assertSame( 1, preg_match( '/name="wp-auth-nonce" id="wp-auth-nonce" value="([^"]+)"/', $rendered, $form_nonce_match ), 'The resend response should re-render the challenge with a fresh nonce.' );
+			$this->assertSame( $new_nonce, $form_nonce_match[1], 'The emailed link nonce and the rendered form nonce must match.' );
+
+			$this->assertTrue( $provider->user_has_token( $user->ID ), 'A fresh token should be pending after the resend.' );
+			$this->assertFalse( Two_Factor_Core::verify_login_nonce( $user->ID, $old_nonce['key'] ), 'The pre-rotation nonce should no longer verify.' );
+
+			// Stage 2: opening the resent link (GET) in the same browser.
+			$_SERVER['REQUEST_METHOD'] = 'GET';
+			unset( $_REQUEST[ Two_Factor_Email::INPUT_NAME_RESEND_CODE ], $_POST );
+			$_REQUEST['wp-auth-nonce']         = $new_nonce;
+			$_REQUEST['two-factor-email-code'] = $new_token;
+
+			ob_start();
+			Two_Factor_Core::validate_login_form_2fa( $user, $new_nonce, 'Two_Factor_Email', '', false );
+			$link_page = ob_get_clean();
+
+			$this->assertStringContainsString( 'value="' . $new_token . '"', $link_page, 'The resent link should proceed to the prefilled code form, not redirect home.' );
+		} finally {
+			$_REQUEST = $original_request;
+			$_POST    = $original_post;
+			if ( null === $original_method ) {
+				unset( $_SERVER['REQUEST_METHOD'] );
+			} else {
+				$_SERVER['REQUEST_METHOD'] = $original_method;
+			}
+			reset_phpmailer_instance();
+		}
+
+		$this->clean_dummy_user();
+	}
+
+	/**
 	 * Verify that revalidation without redirect_to uses the wp-login.php
 	 * capability-based fallback for the final destination.
 	 *
