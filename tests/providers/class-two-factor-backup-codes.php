@@ -630,4 +630,141 @@ class Tests_Two_Factor_Backup_Codes extends WP_UnitTestCase {
 
 		$this->assertStringContainsString( ' data-no-auto-submit', $output );
 	}
+
+	/**
+	 * Verify that pending codes do not replace the stored codes.
+	 *
+	 * @covers Two_Factor_Backup_Codes::generate_codes
+	 */
+	public function test_generate_pending_codes_keeps_stored_codes() {
+		$user      = self::factory()->user->create_and_get();
+		$old_codes = $this->provider->generate_codes( $user );
+
+		$new_codes = $this->provider->generate_codes( $user, array( 'pending' => true ) );
+
+		$this->assertCount( Two_Factor_Backup_Codes::NUMBER_OF_CODES, $new_codes );
+		$this->assertSame( Two_Factor_Backup_Codes::NUMBER_OF_CODES, Two_Factor_Backup_Codes::codes_remaining_for_user( $user ) );
+		$this->assertTrue( $this->provider->validate_code( $user, $old_codes[0] ) );
+		$this->assertFalse( $this->provider->validate_code( $user, $new_codes[0] ) );
+		$this->assertCount( Two_Factor_Backup_Codes::NUMBER_OF_CODES, get_user_meta( $user->ID, Two_Factor_Backup_Codes::PENDING_BACKUP_CODES_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify that saving the profile replaces the stored codes with the pending ones.
+	 *
+	 * @covers Two_Factor_Backup_Codes::save_pending_codes
+	 */
+	public function test_save_pending_codes_on_profile_save() {
+		$user = self::factory()->user->create_and_get();
+		wp_set_current_user( $user->ID );
+
+		$old_codes = $this->provider->generate_codes( $user );
+		$new_codes = $this->provider->generate_codes( $user, array( 'pending' => true ) );
+
+		$this->set_up_profile_form_request();
+		$_POST[ Two_Factor_Backup_Codes::SAVE_PENDING_CODES_FIELD ] = '1';
+
+		$this->provider->save_pending_codes( $user->ID );
+
+		$this->assertTrue( $this->provider->validate_code( $user, $new_codes[0] ) );
+		$this->assertFalse( $this->provider->validate_code( $user, $old_codes[0] ) );
+		$this->assertSame( '', get_user_meta( $user->ID, Two_Factor_Backup_Codes::PENDING_BACKUP_CODES_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify that a profile save that does not ask for it leaves the stored codes alone.
+	 *
+	 * @covers Two_Factor_Backup_Codes::save_pending_codes
+	 */
+	public function test_save_pending_codes_requires_the_form_field() {
+		$user = self::factory()->user->create_and_get();
+		wp_set_current_user( $user->ID );
+
+		$old_codes = $this->provider->generate_codes( $user );
+		$new_codes = $this->provider->generate_codes( $user, array( 'pending' => true ) );
+
+		$this->set_up_profile_form_request();
+
+		$this->provider->save_pending_codes( $user->ID );
+
+		$this->assertTrue( $this->provider->validate_code( $user, $old_codes[0] ) );
+		$this->assertFalse( $this->provider->validate_code( $user, $new_codes[0] ) );
+	}
+
+	/**
+	 * Verify that a user cannot save pending codes for another user.
+	 *
+	 * @covers Two_Factor_Backup_Codes::save_pending_codes
+	 */
+	public function test_save_pending_codes_checks_capabilities() {
+		$user  = self::factory()->user->create_and_get();
+		$other = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		wp_set_current_user( $other->ID );
+
+		$old_codes = $this->provider->generate_codes( $user );
+		$new_codes = $this->provider->generate_codes( $user, array( 'pending' => true ) );
+
+		$this->set_up_profile_form_request();
+		$_POST[ Two_Factor_Backup_Codes::SAVE_PENDING_CODES_FIELD ] = '1';
+
+		$this->provider->save_pending_codes( $user->ID );
+
+		$this->assertTrue( $this->provider->validate_code( $user, $old_codes[0] ) );
+		$this->assertFalse( $this->provider->validate_code( $user, $new_codes[0] ) );
+	}
+
+	/**
+	 * Verify that saving the profile saves the pending codes before the provider is enabled.
+	 *
+	 * @covers Two_Factor_Backup_Codes::save_pending_codes
+	 * @covers Two_Factor_Core::user_two_factor_options_update
+	 */
+	public function test_pending_codes_can_enable_the_provider_on_profile_save() {
+		$user = self::factory()->user->create_and_get();
+		wp_set_current_user( $user->ID );
+
+		$this->provider->generate_codes( $user, array( 'pending' => true ) );
+
+		$this->set_up_profile_form_request();
+		$_POST[ Two_Factor_Backup_Codes::SAVE_PENDING_CODES_FIELD ] = '1';
+		$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ]  = array( 'Two_Factor_Backup_Codes' );
+
+		// The pending codes must be saved before the core handler checks if the provider is available.
+		foreach ( array( 'personal_options_update', 'edit_user_profile_update' ) as $hook ) {
+			$this->assertLessThan(
+				has_action( $hook, array( 'Two_Factor_Core', 'user_two_factor_options_update' ) ),
+				has_action( $hook, array( $this->provider, 'save_pending_codes' ) )
+			);
+		}
+
+		$this->provider->save_pending_codes( $user->ID );
+		Two_Factor_Core::user_two_factor_options_update( $user->ID );
+
+		$this->assertContains( 'Two_Factor_Backup_Codes', Two_Factor_Core::get_enabled_providers_for_user( $user->ID ) );
+		$this->assertSame( Two_Factor_Backup_Codes::NUMBER_OF_CODES, Two_Factor_Backup_Codes::codes_remaining_for_user( $user ) );
+	}
+
+	/**
+	 * Fill the nonce of the two-factor options on the profile form.
+	 */
+	private function set_up_profile_form_request() {
+		$nonce = wp_create_nonce( 'user_two_factor_options' );
+
+		$_POST['_nonce_user_two_factor_options']    = $nonce;
+		$_REQUEST['_nonce_user_two_factor_options'] = $nonce;
+	}
+
+	/**
+	 * Clean up the profile form request.
+	 */
+	public function tear_down() {
+		unset(
+			$_POST['_nonce_user_two_factor_options'],
+			$_REQUEST['_nonce_user_two_factor_options'],
+			$_POST['two-factor-backup-codes-save'],
+			$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ]
+		);
+
+		parent::tear_down();
+	}
 }
