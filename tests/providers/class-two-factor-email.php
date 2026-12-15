@@ -655,6 +655,32 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the two_factor_auto_submit_authcode filter receives the code length.
+	 *
+	 * @covers Two_Factor_Email::authentication_page
+	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
+	 */
+	public function test_auto_submit_filter_receives_code_length() {
+		$user     = self::factory()->user->create_and_get();
+		$received = null;
+
+		$filter = function ( $auto_submit, $provider_key, $code_length ) use ( &$received ) {
+			$received = $code_length;
+			return $auto_submit;
+		};
+		add_filter( 'two_factor_auto_submit_authcode', $filter, 10, 3 );
+		try {
+			ob_start();
+			$this->provider->authentication_page( $user );
+			ob_get_clean();
+		} finally {
+			remove_filter( 'two_factor_auto_submit_authcode', $filter, 10 );
+		}
+
+		$this->assertSame( 8, $received );
+	}
+
+	/**
 	 * Verify the email form remains visible with disabled controls during a lockout.
 	 *
 	 * Showing an interactive resend button during a lockout misleads the user

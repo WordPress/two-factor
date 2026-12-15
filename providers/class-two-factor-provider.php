@@ -107,9 +107,10 @@ abstract class Two_Factor_Provider {
 		 *
 		 * @param bool   $auto_submit  Whether to auto-submit the form when the full code has been entered. Default true, or false when the code is 6 digits long and not a TOTP code.
 		 * @param string $provider_key The current two-factor provider key.
+		 * @param int    $code_length  Length of the expected code, or 0 when the provider does not pass one (TOTP).
 		 */
 		// TOTP codes are 6 digits long, so do not submit a filled code for other providers by default.
-		return (bool) apply_filters( 'two_factor_auto_submit_authcode', 6 !== $code_length, $this->get_key() );
+		return (bool) apply_filters( 'two_factor_auto_submit_authcode', 6 !== $code_length, $this->get_key(), $code_length );
 	}
 
 	/**
