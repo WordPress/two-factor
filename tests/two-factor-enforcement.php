@@ -14,6 +14,15 @@
 class Tests_Two_Factor_Enforcement extends WP_UnitTestCase {
 
 	/**
+	 * Remove the role added by a test, so it does not leak if an assertion fails.
+	 */
+	public function tear_down() {
+		remove_role( 'two_factor_test_role' );
+
+		parent::tear_down();
+	}
+
+	/**
 	 * Enforced user with no configured providers gets the Email provider injected.
 	 *
 	 * @covers ::two_factor_enforce_for_user
@@ -96,6 +105,24 @@ class Tests_Two_Factor_Enforcement extends WP_UnitTestCase {
 		$user->add_role( 'editor' );
 
 		$this->assertSame( array( 'Two_Factor_Email' ), Two_Factor_Core::get_enabled_providers_for_user( $user_id ) );
+	}
+
+	/**
+	 * The all users pseudo-role covers roles added after it was saved, and users with no role.
+	 *
+	 * @covers ::two_factor_user_has_enforced_role
+	 */
+	public function test_all_users_covers_roles_added_later() {
+		add_role( 'two_factor_test_role', 'Test Role' ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.custom_role_add_role -- Test only.
+
+		// Create the users first, so they are not enrolled at registration and only the login-time check applies.
+		$new_role = self::factory()->user->create( array( 'role' => 'two_factor_test_role' ) );
+		$no_role  = self::factory()->user->create( array( 'role' => '' ) );
+
+		update_option( 'two_factor_enforced_roles', array( 'two_factor_all_users' ) );
+
+		$this->assertSame( array( 'Two_Factor_Email' ), Two_Factor_Core::get_enabled_providers_for_user( $new_role ) );
+		$this->assertSame( array( 'Two_Factor_Email' ), Two_Factor_Core::get_enabled_providers_for_user( $no_role ) );
 	}
 
 	/**
