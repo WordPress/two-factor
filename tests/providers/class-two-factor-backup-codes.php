@@ -608,6 +608,45 @@ class Tests_Two_Factor_Backup_Codes extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the recovery code input does not use the one-time-code hint.
+	 *
+	 * @covers Two_Factor_Backup_Codes::authentication_page
+	 */
+	public function test_authentication_page_does_not_use_one_time_code_autocomplete() {
+		$user = self::factory()->user->create_and_get();
+
+		ob_start();
+		$this->provider->authentication_page( $user );
+		$output = ob_get_clean();
+
+		$this->assertStringNotContainsString( 'one-time-code', $output );
+		$this->assertStringContainsString( 'autocomplete="off"', $output );
+	}
+
+	/**
+	 * Verify the recovery code input disables auto-submit for 6 digit codes.
+	 *
+	 * @covers Two_Factor_Backup_Codes::authentication_page
+	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
+	 */
+	public function test_authentication_page_six_digit_code_disables_auto_submit() {
+		$user   = self::factory()->user->create_and_get();
+		$length = function () {
+			return 6;
+		};
+		add_filter( 'two_factor_backup_code_length', $length );
+		try {
+			ob_start();
+			$this->provider->authentication_page( $user );
+			$output = ob_get_clean();
+		} finally {
+			remove_filter( 'two_factor_backup_code_length', $length );
+		}
+
+		$this->assertStringContainsString( ' data-no-auto-submit', $output );
+	}
+
+	/**
 	 * Verify the two_factor_auto_submit_authcode filter adds the data-no-auto-submit attribute.
 	 *
 	 * @covers Two_Factor_Backup_Codes::authentication_page
