@@ -2398,6 +2398,53 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Validate that adding a provider for a user who already uses two-factor does
+	 * not flag a session that never passed a second factor.
+	 *
+	 * @covers Two_Factor_Core::enable_provider_for_user()
+	 */
+	public function test_enable_provider_for_user_does_not_mark_session_when_already_using_two_factor() {
+		$user = self::factory()->user->create_and_get();
+
+		// Set up the first provider outside of the user's own session.
+		wp_set_current_user( 0 );
+		Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Dummy' );
+
+		wp_set_current_user( $user->ID );
+		wp_set_auth_cookie( $user->ID );
+
+		$this->assertTrue( Two_Factor_Core::is_user_using_two_factor( $user->ID ) );
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+
+		$this->assertTrue( Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Email' ) );
+		$this->assertContains( 'Two_Factor_Email', Two_Factor_Core::get_enabled_providers_for_user( $user->ID ) );
+
+		// The session still has to pass revalidation.
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+		$this->assertFalse( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
+
+	/**
+	 * Validate that enabling a provider that is already enabled does not flag the session.
+	 *
+	 * @covers Two_Factor_Core::enable_provider_for_user()
+	 */
+	public function test_enable_provider_for_user_already_enabled_does_not_mark_session() {
+		$user = self::factory()->user->create_and_get();
+
+		wp_set_current_user( 0 );
+		Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Dummy' );
+
+		wp_set_current_user( $user->ID );
+		wp_set_auth_cookie( $user->ID );
+
+		$this->assertTrue( Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Dummy' ) );
+
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+		$this->assertFalse( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
+
+	/**
 	 * Validate that a non-2fa login doesn't set the session two-factor data.
 	 *
 	 * @covers Two_Factor_Core::is_current_user_session_two_factor()

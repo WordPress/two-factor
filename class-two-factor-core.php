@@ -1722,7 +1722,11 @@ class Two_Factor_Core {
 	 * flagged is left untouched, so repeat calls cannot push the flag forward and
 	 * extend the revalidation grace period.
 	 *
-	 * @since 0.17.0
+	 * Callers must only use this when the user had no working second factor before
+	 * the change, or when the request itself verified a factor. Otherwise a session
+	 * that never passed a second factor would skip revalidation.
+	 *
+	 * @since 0.18.0
 	 *
 	 * @param int    $user_id      The user the provider was set up for.
 	 * @param string $provider_key The key of the provider that was just configured, or an
@@ -2915,9 +2919,10 @@ class Two_Factor_Core {
 	 *
 	 * The caller is responsible for checking the user has permission to do this.
 	 *
-	 * When the provider ends up enabled for the current user, their session is
-	 * flagged as two-factor authenticated, so a user setting up two-factor for
-	 * themselves is not immediately asked to revalidate. See
+	 * When this enables two-factor for the current user for the first time, their
+	 * session is flagged as two-factor authenticated, so a user setting up
+	 * two-factor for themselves is not immediately asked to revalidate. Adding a
+	 * provider for a user who already uses two-factor leaves the session alone. See
 	 * maybe_mark_current_session_two_factor().
 	 *
 	 * @since 0.8.0
@@ -2937,10 +2942,12 @@ class Two_Factor_Core {
 
 		// Check if this is enabled already.
 		if ( in_array( $new_provider, $enabled_providers ) ) {
-			self::maybe_mark_current_session_two_factor( $user_id );
-
 			return true;
 		}
+
+		// Only the first working provider may flag the session. A user who already
+		// uses two-factor must pass revalidation, not just enable another provider.
+		$was_using_two_factor = self::is_user_using_two_factor( $user_id );
 
 		$enabled_providers[] = $new_provider;
 
@@ -2948,7 +2955,9 @@ class Two_Factor_Core {
 			return false;
 		}
 
-		self::maybe_mark_current_session_two_factor( $user_id );
+		if ( ! $was_using_two_factor ) {
+			self::maybe_mark_current_session_two_factor( $user_id );
+		}
 
 		return true;
 	}
