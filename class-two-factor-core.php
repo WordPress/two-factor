@@ -1154,6 +1154,13 @@ class Two_Factor_Core {
 			return false;
 		}
 
+		/*
+		 * A prompt that is still open for this user stops working, as after a login through the prompt.
+		 * The failed attempts stay: they are shown on the prompt, which this login didn't show, and
+		 * clearing them would give someone who is guessing codes a new set of attempts.
+		 */
+		self::delete_login_nonce( $user->ID );
+
 		/** This action is documented in class-two-factor-core.php */
 		do_action( 'two_factor_user_authenticated', $user, $available_providers[ $provider_key ] );
 

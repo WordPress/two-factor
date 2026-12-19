@@ -770,6 +770,51 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A pre-authenticated login ends a two-factor prompt that is still open, and keeps the failed attempts.
+	 *
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 */
+	public function test_pre_authenticated_login_deletes_login_nonce_and_keeps_failed_attempts() {
+		$user_id = self::factory()->user->create(
+			array(
+				'user_login' => 'username',
+				'user_pass'  => 'password',
+			)
+		);
+		Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Dummy' );
+
+		// Someone left a prompt open, after two wrong codes.
+		$login_nonce  = Two_Factor_Core::create_login_nonce( $user_id );
+		$last_failure = time() - MINUTE_IN_SECONDS;
+		update_user_meta( $user_id, Two_Factor_Core::USER_RATE_LIMIT_KEY, $last_failure );
+		update_user_meta( $user_id, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 2 );
+
+		$this->assertTrue( Two_Factor_Core::verify_login_nonce( $user_id, $login_nonce['key'] ), 'The open prompt works first' );
+
+		$pre_authenticate = function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$user = wp_signon(
+			array(
+				'user_login'    => 'username',
+				'user_password' => 'password',
+			)
+		);
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertInstanceOf( WP_User::class, $user, 'The user is logged in' );
+		$this->assertSame( '', get_user_meta( $user_id, Two_Factor_Core::USER_META_NONCE_KEY, true ), 'The login nonce is deleted' );
+		$this->assertFalse( Two_Factor_Core::verify_login_nonce( $user_id, $login_nonce['key'] ), 'The open prompt no longer works' );
+		$this->assertSame( $last_failure, (int) get_user_meta( $user_id, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ), 'The time of the last failure is kept' );
+		$this->assertSame( 2, (int) get_user_meta( $user_id, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ), 'The failed attempts are kept' );
+
+		WP_Session_Tokens::get_instance( $user_id )->destroy_all();
+	}
+
+	/**
 	 * A pre-authenticated provider lifts a cookie block left by an earlier authentication in the same request.
 	 *
 	 * @covers Two_Factor_Core::filter_authenticate

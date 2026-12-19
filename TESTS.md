@@ -87,7 +87,7 @@ The largest test file. Covers the full authentication lifecycle managed by `Two_
 - Hook registration (`add_hooks`)
 - Provider registration and retrieval (`get_providers`, `get_enabled_providers_for_user`, `get_available_providers_for_user`, `get_primary_provider_for_user`)
 - Login interception (`filter_authenticate`, `show_two_factor_login`, `process_provider`)
-- Logins whose second factor was verified with the first (`two_factor_pre_authenticated_provider`): prompt skipped, session marked as two-factor, unavailable providers ignored
+- Logins whose second factor was verified with the first (`two_factor_pre_authenticated_provider`): prompt skipped, session marked as two-factor, open prompt's login nonce deleted and failed attempts kept, unavailable providers ignored
 - Login nonce creation, verification, and deletion
 - Rate limiting (`get_user_time_delay`, `is_user_rate_limited`, `clear_login_rate_limit`)
 - Session management: two-factor factored vs. non-factored sessions, session destruction on 2FA enable/disable, revalidation
