@@ -111,7 +111,7 @@ class Two_Factor_Core {
 
 	/**
 	 * Keep track of the users whose second factor was already authenticated
-	 * as part of the current login request, as user ID => provider key.
+	 * as part of the current login, as user ID => provider key.
 	 *
 	 * @var array
 	 */
@@ -1030,7 +1030,8 @@ class Two_Factor_Core {
 	}
 
 	/**
-	 * Disable WP core login cookies for users that require second factor. Disable
+	 * Disable WP core login cookies for users that require second factor, unless a
+	 * provider has already authenticated them as part of this login. Disable
 	 * authenticated API requests unless explicitly enabled for the user (disabled by default).
 	 *
 	 * @since 0.4.0
@@ -1043,7 +1044,7 @@ class Two_Factor_Core {
 	 */
 	public static function filter_authenticate( $user ) {
 		if ( $user instanceof WP_User && self::is_user_using_two_factor( $user->ID ) ) {
-			if ( self::get_pre_authenticated_provider( $user ) ) {
+			if ( self::has_pre_authenticated_provider( $user ) ) {
 				/*
 				 * The second factor was authenticated together with the first, so WP core's cookies are
 				 * the final ones, and the session they belong to is flagged as a two-factor session.
@@ -1071,27 +1072,34 @@ class Two_Factor_Core {
 	}
 
 	/**
-	 * Get the two-factor provider that has already authenticated the user in this request.
+	 * Check whether a two-factor provider has already authenticated the user as part of this login.
+	 *
+	 * The provider is remembered for the rest of the request, for the session and for `wp_login()`.
 	 *
 	 * @since 0.18.0
 	 *
 	 * @param WP_User $user The user whose first factor was just authenticated.
-	 * @return Two_Factor_Provider|null The provider, or null if the user still has to pass the two-factor prompt.
+	 * @return bool False if the user still has to pass the two-factor prompt.
 	 */
-	private static function get_pre_authenticated_provider( $user ) {
+	private static function has_pre_authenticated_provider( $user ) {
 		unset( self::$pre_authenticated_providers[ $user->ID ] );
 
 		/**
-		 * Filters the two-factor provider that has already authenticated the user in this request.
+		 * Filters the two-factor provider that has already authenticated the user as part of this login.
 		 *
-		 * For plugins that verify one of the user's two-factor methods as part of the login request
-		 * itself, such as a passkey presented on the login form. Return the key of that provider to
+		 * For plugins that verify one of the user's two-factor methods as part of the login itself,
+		 * such as a passkey presented on the login form. Return the key of that provider to
 		 * complete the login without the two-factor prompt: the auth cookies are sent, the session
 		 * is flagged as a two-factor session, and `two_factor_user_authenticated` fires, the same
 		 * as after the prompt.
 		 *
-		 * Only return a provider that this very request has verified for this user. A provider that
-		 * is not available for the user is ignored, and the prompt is shown as usual.
+		 * Only return a provider that this login has verified for this user. A login that takes more
+		 * than one request has to tie them together itself, in a way that can't be guessed or used
+		 * twice. A provider that is not available for the user is ignored, and the prompt is shown
+		 * as usual.
+		 *
+		 * The filter runs on `authenticate` at priority 31, so the provider has to be verified before
+		 * that, for example in an `authenticate` callback with a lower priority.
 		 *
 		 * @since 0.18.0
 		 *
@@ -1100,17 +1108,17 @@ class Two_Factor_Core {
 		 */
 		$provider_key = apply_filters( 'two_factor_pre_authenticated_provider', null, $user );
 		if ( ! is_string( $provider_key ) || '' === $provider_key ) {
-			return null;
+			return false;
 		}
 
 		$available_providers = self::get_available_providers_for_user( $user );
 		if ( is_wp_error( $available_providers ) || ! isset( $available_providers[ $provider_key ] ) ) {
-			return null;
+			return false;
 		}
 
 		self::$pre_authenticated_providers[ $user->ID ] = $provider_key;
 
-		return $available_providers[ $provider_key ];
+		return true;
 	}
 
 	/**

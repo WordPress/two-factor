@@ -702,11 +702,11 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A provider that authenticated the user as part of the login request completes the login
+	 * A provider that authenticated the user as part of the login completes the login
 	 * without the two-factor prompt.
 	 *
 	 * @covers Two_Factor_Core::filter_authenticate
-	 * @covers Two_Factor_Core::get_pre_authenticated_provider
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
 	 * @covers Two_Factor_Core::filter_pre_authenticated_session_information
 	 * @covers Two_Factor_Core::complete_pre_authenticated_login
 	 * @covers Two_Factor_Core::wp_login
@@ -818,7 +818,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	 * A pre-authenticated provider lifts a cookie block left by an earlier authentication in the same request.
 	 *
 	 * @covers Two_Factor_Core::filter_authenticate
-	 * @covers Two_Factor_Core::get_pre_authenticated_provider
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
 	 */
 	public function test_pre_authenticated_provider_lifts_earlier_cookie_block() {
 		$user = $this->get_dummy_user();
@@ -853,7 +853,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	 * A pre-authenticated provider that the user cannot use is ignored.
 	 *
 	 * @covers Two_Factor_Core::filter_authenticate
-	 * @covers Two_Factor_Core::get_pre_authenticated_provider
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
 	 * @covers Two_Factor_Core::filter_pre_authenticated_session_information
 	 *
 	 * @dataProvider data_ignored_pre_authenticated_providers
