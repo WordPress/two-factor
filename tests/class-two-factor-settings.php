@@ -189,6 +189,27 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The all users checkbox is saved and shown as checked.
+	 *
+	 * @covers Two_Factor_Settings::render_settings_page
+	 */
+	public function test_render_settings_page_saves_all_users_enforcement() {
+		$this->become_settings_admin();
+		$this->set_valid_settings_nonce();
+
+		$_POST['two_factor_settings_submit'] = '1';
+		$_POST['two_factor_enforced_roles']  = array( 'two_factor_all_users' );
+
+		$output = $this->render_settings_page();
+
+		unset( $_POST['two_factor_enforced_roles'] );
+
+		$this->assertSame( array( 'two_factor_all_users' ), get_option( 'two_factor_enforced_roles' ) );
+		$this->assertSame( 1, preg_match( '/id="role_two_factor_all_users"[^>]*\bchecked\b/', $output ) );
+		$this->assertStringContainsString( 'All users, including roles added later', $output );
+	}
+
+	/**
 	 * When the option has never been saved, every registered provider is checked.
 	 *
 	 * @covers Two_Factor_Settings::render_settings_page

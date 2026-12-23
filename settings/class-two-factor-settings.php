@@ -113,7 +113,8 @@ class Two_Factor_Settings {
 
 		// --- Enforcement section ---
 		$saved_enforced_roles = (array) get_option( 'two_factor_enforced_roles', array() );
-		$all_roles            = wp_roles()->get_names();
+		// Pseudo-role: covers every user, including roles added later.
+		$all_roles = array( 'two_factor_all_users' => __( 'All users, including roles added later', 'two-factor' ) ) + wp_roles()->get_names();
 
 		if ( is_multisite() ) {
 			// Pseudo-role: network super admins often have no role on the site.
@@ -121,24 +122,20 @@ class Two_Factor_Settings {
 		}
 
 		echo '<h2>' . esc_html__( 'Two-Factor Enforcement', 'two-factor' ) . '</h2>';
-		echo '<p class="description">' . esc_html__( 'Require Two-Factor authentication for specific user roles. Users in enforced roles who have not yet set up 2FA will be challenged via the Email provider on login. This requires the Email provider to be enabled above. New users in enforced roles will also have the Email provider enabled on registration.', 'two-factor' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'Require Two-Factor authentication for specific user roles. Users in enforced roles who have not yet set up 2FA will be challenged via the Email provider on login. This requires the Email provider to be enabled above. Make sure your site can send email: if it cannot, challenged users, including administrators when you choose all users, cannot log in. New users in enforced roles will also have the Email provider enabled on registration.', 'two-factor' ) . '</p>';
 
 		echo '<fieldset class="two-factor-enforcement"><legend class="screen-reader-text">' . esc_html__( 'Enforced Roles', 'two-factor' ) . '</legend>';
 		echo '<table class="form-table"><tbody>';
 
-		if ( empty( $all_roles ) ) {
-			echo '<tr><td>' . esc_html__( 'No roles found.', 'two-factor' ) . '</td></tr>';
-		} else {
-			echo '<tr><td>';
-			foreach ( $all_roles as $role_slug => $role_name ) {
-				$role_slug = sanitize_key( $role_slug );
-				echo '<p class="provider-item"><label for="role_' . esc_attr( $role_slug ) . '">';
-				echo '<input type="checkbox" name="two_factor_enforced_roles[]" id="role_' . esc_attr( $role_slug ) . '" value="' . esc_attr( $role_slug ) . '" ' . checked( in_array( $role_slug, $saved_enforced_roles, true ), true, false ) . ' /> ';
-				echo esc_html( 'super_admin' === $role_slug ? $role_name : translate_user_role( $role_name ) );
-				echo '</label></p>';
-			}
-			echo '</td></tr>';
+		echo '<tr><td>';
+		foreach ( $all_roles as $role_slug => $role_name ) {
+			$role_slug = sanitize_key( $role_slug );
+			echo '<p class="provider-item"><label for="role_' . esc_attr( $role_slug ) . '">';
+			echo '<input type="checkbox" name="two_factor_enforced_roles[]" id="role_' . esc_attr( $role_slug ) . '" value="' . esc_attr( $role_slug ) . '" ' . checked( in_array( $role_slug, $saved_enforced_roles, true ), true, false ) . ' /> ';
+			echo esc_html( in_array( $role_slug, array( 'two_factor_all_users', 'super_admin' ), true ) ? $role_name : translate_user_role( $role_name ) );
+			echo '</label></p>';
 		}
+		echo '</td></tr>';
 
 		echo '</tbody></table>';
 		echo '</fieldset>';
