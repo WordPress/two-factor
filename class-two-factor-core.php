@@ -110,6 +110,14 @@ class Two_Factor_Core {
 	private static $app_password_auth_user_ids = array();
 
 	/**
+	 * Keep track of the users whose second factor was already authenticated
+	 * as part of the current login, as user ID => provider key.
+	 *
+	 * @var array
+	 */
+	private static $pre_authenticated_providers = array();
+
+	/**
 	 * Set up filters and actions.
 	 *
 	 * @param object $compat A compatibility layer for plugins.
@@ -985,6 +993,11 @@ class Two_Factor_Core {
 			return;
 		}
 
+		// The second factor was authenticated together with the first, so there is nothing left to ask for.
+		if ( self::complete_pre_authenticated_login( $user ) ) {
+			return;
+		}
+
 		// Invalidate the current login session to prevent from being re-used.
 		self::destroy_current_session_for_user( $user );
 
@@ -1017,7 +1030,8 @@ class Two_Factor_Core {
 	}
 
 	/**
-	 * Disable WP core login cookies for users that require second factor. Disable
+	 * Disable WP core login cookies for users that require second factor, unless a
+	 * provider has already authenticated them as part of this login. Disable
 	 * authenticated API requests unless explicitly enabled for the user (disabled by default).
 	 *
 	 * @since 0.4.0
@@ -1030,11 +1044,20 @@ class Two_Factor_Core {
 	 */
 	public static function filter_authenticate( $user ) {
 		if ( $user instanceof WP_User && self::is_user_using_two_factor( $user->ID ) ) {
-			/**
-			 * Prevent WP core from sending login cookies during `wp_set_auth_cookie()` and
-			 * let two-factor do it after validating the second factor.
-			 */
-			add_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+			if ( self::has_pre_authenticated_provider( $user ) ) {
+				/*
+				 * The second factor was authenticated together with the first, so WP core's cookies are
+				 * the final ones, and the session they belong to is flagged as a two-factor session.
+				 */
+				remove_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+				add_filter( 'attach_session_information', array( __CLASS__, 'filter_pre_authenticated_session_information' ), 10, 2 );
+			} else {
+				/**
+				 * Prevent WP core from sending login cookies during `wp_set_auth_cookie()` and
+				 * let two-factor do it after validating the second factor.
+				 */
+				add_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+			}
 
 			// Disable authentication requests for API requests for users with two-factor enabled.
 			if ( self::is_api_request() && ! self::is_user_api_login_enabled( $user->ID ) ) {
@@ -1046,6 +1069,110 @@ class Two_Factor_Core {
 		}
 
 		return $user;
+	}
+
+	/**
+	 * Check whether a two-factor provider has already authenticated the user as part of this login.
+	 *
+	 * The provider is remembered for the rest of the request, for the session and for `wp_login()`.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user The user whose first factor was just authenticated.
+	 * @return bool False if the user still has to pass the two-factor prompt.
+	 */
+	private static function has_pre_authenticated_provider( $user ) {
+		unset( self::$pre_authenticated_providers[ $user->ID ] );
+
+		/**
+		 * Filters the two-factor provider that has already authenticated the user as part of this login.
+		 *
+		 * For plugins that verify one of the user's two-factor methods as part of the login itself,
+		 * such as a passkey presented on the login form. Return the key of that provider to
+		 * complete the login without the two-factor prompt: the auth cookies are sent, the session
+		 * is flagged as a two-factor session, and `two_factor_user_authenticated` fires, the same
+		 * as after the prompt.
+		 *
+		 * Only return a provider that this login has verified for this user. A login that takes more
+		 * than one request has to tie them together itself, in a way that can't be guessed or used
+		 * twice. A provider that is not available for the user is ignored, and the prompt is shown
+		 * as usual.
+		 *
+		 * The filter runs on `authenticate` at priority 31, so the provider has to be verified before
+		 * that, for example in an `authenticate` callback with a lower priority.
+		 *
+		 * @since 0.18.0
+		 *
+		 * @param string|null $provider_key The key of the provider that authenticated the user. Default null.
+		 * @param WP_User     $user         The user whose first factor was just authenticated.
+		 */
+		$provider_key = apply_filters( 'two_factor_pre_authenticated_provider', null, $user );
+		if ( ! is_string( $provider_key ) || '' === $provider_key ) {
+			return false;
+		}
+
+		$available_providers = self::get_available_providers_for_user( $user );
+		if ( is_wp_error( $available_providers ) || ! isset( $available_providers[ $provider_key ] ) ) {
+			return false;
+		}
+
+		self::$pre_authenticated_providers[ $user->ID ] = $provider_key;
+
+		return true;
+	}
+
+	/**
+	 * Flag the session of a user whose second factor was already authenticated as a two-factor session.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array $session Array of extra data to store with the session.
+	 * @param int   $user_id The ID of the user the session belongs to.
+	 * @return array
+	 */
+	public static function filter_pre_authenticated_session_information( $session, $user_id ) {
+		if ( isset( self::$pre_authenticated_providers[ $user_id ] ) ) {
+			$session['two-factor-login']    = time();
+			$session['two-factor-provider'] = self::$pre_authenticated_providers[ $user_id ];
+		}
+
+		return $session;
+	}
+
+	/**
+	 * Complete the login of a user whose second factor was already authenticated.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user The user who logged in.
+	 * @return bool Whether the login was completed. False if the user still has to pass the two-factor prompt.
+	 */
+	private static function complete_pre_authenticated_login( $user ) {
+		if ( ! isset( self::$pre_authenticated_providers[ $user->ID ] ) ) {
+			return false;
+		}
+
+		$provider_key = self::$pre_authenticated_providers[ $user->ID ];
+
+		unset( self::$pre_authenticated_providers[ $user->ID ] );
+		remove_filter( 'attach_session_information', array( __CLASS__, 'filter_pre_authenticated_session_information' ) );
+
+		$available_providers = self::get_available_providers_for_user( $user );
+		if ( is_wp_error( $available_providers ) || ! isset( $available_providers[ $provider_key ] ) ) {
+			return false;
+		}
+
+		/*
+		 * A prompt that is still open for this user stops working, as after a login through the prompt.
+		 * The failed attempts stay: they are shown on the prompt, which this login didn't show, and
+		 * clearing them would give someone who is guessing codes a new set of attempts.
+		 */
+		self::delete_login_nonce( $user->ID );
+
+		/** This action is documented in class-two-factor-core.php */
+		do_action( 'two_factor_user_authenticated', $user, $available_providers[ $provider_key ] );
+
+		return true;
 	}
 
 	/**
