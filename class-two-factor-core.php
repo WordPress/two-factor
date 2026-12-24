@@ -45,6 +45,14 @@ class Two_Factor_Core {
 	const USER_META_NONCE_KEY = '_two_factor_nonce';
 
 	/**
+	 * Name of the cookie that binds a pending login nonce to the browser it
+	 * was issued to.
+	 *
+	 * @type string
+	 */
+	const CHALLENGE_COOKIE = 'two_factor_challenge';
+
+	/**
 	 * The user meta key to store the last failed timestamp.
 	 *
 	 * @type string
@@ -108,6 +116,14 @@ class Two_Factor_Core {
 	 * @var array
 	 */
 	private static $app_password_auth_user_ids = array();
+
+	/**
+	 * Parameters of the two-factor challenge currently being rendered by
+	 * login_html(), exposed to providers while they render their prompt.
+	 *
+	 * @var array
+	 */
+	private static $current_login_form_params = array();
 
 	/**
 	 * Set up filters and actions.
@@ -1295,7 +1311,17 @@ class Two_Factor_Core {
 				<?php } ?>
 				<input type="hidden" name="rememberme"    id="rememberme"    value="<?php echo esc_attr( (string) $rememberme ); ?>">
 
-				<?php $provider->authentication_page( $user ); ?>
+				<?php
+				$previous_login_form_params      = self::$current_login_form_params;
+				self::$current_login_form_params = array(
+					'nonce'       => $login_nonce,
+					'redirect_to' => $redirect_to,
+					'action'      => $action,
+					'rememberme'  => $rememberme,
+				);
+				$provider->authentication_page( $user );
+				self::$current_login_form_params = $previous_login_form_params;
+				?>
 		</form>
 
 		<?php
@@ -1366,6 +1392,21 @@ class Two_Factor_Core {
 	}
 
 	/**
+	 * Get the parameters of the two-factor challenge currently being rendered.
+	 *
+	 * Providers rendering their prompt via login_html() can use this to
+	 * re-enter the pending challenge, e.g. to build a link that returns the
+	 * user to this exact challenge. Empty outside of login_html().
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return array{nonce: string, redirect_to: string, action: string, rememberme: bool}|array Empty array when no challenge is being rendered.
+	 */
+	public static function get_current_login_form_params() {
+		return self::$current_login_form_params;
+	}
+
+	/**
 	 * Generate the two-factor login form URL.
 	 *
 	 * @since 0.3.0
@@ -1432,25 +1473,102 @@ class Two_Factor_Core {
 
 		try {
 			$login_nonce['key'] = bin2hex( random_bytes( 32 ) );
+
+			// A secret held only by the browser that is shown this challenge.
+			$login_nonce['challenge'] = bin2hex( random_bytes( 32 ) );
 		} catch ( Exception $ex ) {
 			return false;
 		}
 
 		// Store the nonce hashed to avoid leaking it via database access.
-		$hashed_key = self::hash_login_nonce( $login_nonce );
+		// The challenge is stored (hashed) alongside but excluded from the
+		// key hash, which must stay verifiable from the nonce alone.
+		$hashed_key = self::hash_login_nonce(
+			array(
+				'user_id'    => $login_nonce['user_id'],
+				'expiration' => $login_nonce['expiration'],
+				'key'        => $login_nonce['key'],
+			) 
+		);
 
 		if ( $hashed_key ) {
 			$login_nonce_stored = array(
 				'expiration' => $login_nonce['expiration'],
 				'key'        => $hashed_key,
+				'challenge'  => wp_hash( $login_nonce['challenge'], 'nonce' ),
 			);
 
 			if ( update_user_meta( $user_id, self::USER_META_NONCE_KEY, $login_nonce_stored ) ) {
+				self::send_challenge_cookie( $user_id, $login_nonce['challenge'] );
+
 				return $login_nonce;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Deliver the challenge cookie that binds a pending login nonce to the
+	 * browser it was issued to.
+	 *
+	 * The cookie value is random per nonce and is stored only as a hash next
+	 * to the pending nonce, so a copied cookie alone is useless without the
+	 * matching pending nonce and vice versa.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param int    $user_id   User ID the nonce is for.
+	 * @param string $challenge The plain-text challenge value.
+	 * @return void
+	 */
+	protected static function send_challenge_cookie( $user_id, $challenge ) {
+		// Mirror the freshly issued cookie into the current request so the
+		// request that created the nonce can immediately verify it, exactly
+		// as the browser will on its next request.
+		// phpcs:ignore WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- Same as above: uncacheable login flow; the mirror only applies to this request.
+		$_COOKIE[ self::CHALLENGE_COOKIE ] = $challenge;
+
+		if ( headers_sent() ) {
+			return;
+		}
+
+		setcookie( // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.cookies_setcookie -- The cookie belongs to the uncacheable wp-login.php flow and must be HttpOnly, so client-side JS cannot set it.
+			self::CHALLENGE_COOKIE,
+			$challenge,
+			array(
+				'expires'  => 0,
+				'path'     => defined( 'COOKIEPATH' ) && COOKIEPATH ? COOKIEPATH : '/',
+				'domain'   => '',
+				'secure'   => is_ssl(),
+				'httponly' => true,
+				'samesite' => 'Lax',
+			)
+		);
+	}
+
+	/**
+	 * Check that the request comes from the browser the pending login nonce
+	 * was issued to.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array $login_nonce_stored The stored (hashed) login nonce.
+	 * @return bool Whether the browser-held challenge cookie matches the challenge stored with the nonce.
+	 */
+	protected static function verify_challenge_cookie( $login_nonce_stored ) {
+		if ( empty( $login_nonce_stored['challenge'] ) ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Read during the uncacheable wp-login.php flow; the raw value is only compared (hash_equals) against the stored wp_hash() of the challenge, never used elsewhere.
+		$challenge = isset( $_COOKIE[ self::CHALLENGE_COOKIE ] ) ? (string) $_COOKIE[ self::CHALLENGE_COOKIE ] : '';
+
+		if ( '' === $challenge ) {
+			return false;
+		}
+
+		return hash_equals( $login_nonce_stored['challenge'], wp_hash( $challenge, 'nonce' ) );
 	}
 
 	/**
@@ -1879,6 +1997,19 @@ class Two_Factor_Core {
 	 * @return void
 	 */
 	public static function validate_login_form_2fa( $user, $nonce = '', $provider = '', $redirect_to = '', $is_post_request = false ) {
+		// The pending login nonce is only valid for the browser it was issued
+		// to: the challenge cookie is set when the nonce is created and never
+		// travels with the emailed link. A request without it (a mail scanner
+		// pre-fetch, another device, a copied URL) must neither consume the
+		// token nor rotate the nonce, so it is bounced before verification.
+		$stored_nonce = get_user_meta( $user->ID, self::USER_META_NONCE_KEY, true );
+		if ( ! self::verify_challenge_cookie( is_array( $stored_nonce ) ? $stored_nonce : array() ) ) {
+			self::log_login_nonce_failure( $user->ID, 'mismatch' );
+
+			wp_safe_redirect( home_url() );
+			exit;
+		}
+
 		// Validate the request.
 		if ( true !== self::verify_login_nonce( $user->ID, $nonce ) ) {
 			wp_safe_redirect( home_url() );
