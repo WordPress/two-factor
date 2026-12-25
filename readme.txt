@@ -1,7 +1,7 @@
 === Two Factor ===
 Contributors: georgestephanis, kasparsd, masteradhoc, valendesigns, stevenkword, jeffpaul, extendwings, sgrant, aaroncampbell, johnbillion, stevegrunwell, netweb, alihusnainarshad, passoniate
 Tags:         2fa, mfa, totp, authentication, security
-Tested up to: 7.1
+Tested up to: 7.2
 Stable tag:   0.17.0
 License:      GPL-2.0-or-later
 License URI:  https://spdx.org/licenses/GPL-2.0-or-later.html
@@ -104,6 +104,7 @@ Here is a list of action and filter hooks provided by the plugin:
 - `two_factor_backup_codes_low_threshold` filter overrides the number of remaining backup codes at or below which the user is warned to regenerate them, both by the admin notice and by email. Defaults to 2. Provides the `WP_User` of the associated user as the second argument. Users are always warned once they have no codes left.
 - `two_factor_backup_codes_low_email` filter overrides the email sent when a user uses a backup code and is running low on, or has run out of, backup codes. First argument is an array with `to`, `subject`, `message` and `headers` keys, the second is the `WP_User` object, and the third is the number of codes left. It can't stop the email from being sent; use `two_factor_backup_codes_low_threshold` to change when it is sent.
 - `two_factor_rest_api_can_edit_user` filter overrides whether a user’s Two-Factor settings can be edited via the REST API. First argument is the current `$can_edit` boolean, the second argument is the user ID.
+- `two_factor_auto_submit_authcode` filter overrides whether the authentication form auto-submits once a full code has been entered. First argument is a boolean (defaults to true), the second argument is the provider identifier (classname).
 - `two_factor_before_authentication_prompt` action which receives the provider object and fires prior to the prompt shown on the authentication input form.
 - `two_factor_after_authentication_prompt` action which receives the provider object and fires after the prompt shown on the authentication input form.
 - `two_factor_after_authentication_input` action which receives the provider object and fires after the input shown on the authentication input form (if form contains no input, action fires immediately after `two_factor_after_authentication_prompt`).
@@ -177,7 +178,13 @@ As an administrator, go to **Users → All Users** in the WordPress admin, click
 
 = Can I require 2FA for all users or specific roles? =
 
-Not through the plugin's interface — there are no built-in enforcement settings. However, developers can use the `two_factor_providers_for_user` filter to control which providers are available per user or role, and combine it with custom logic to redirect users who haven't set up 2FA. Native enforcement support is a known and tracked feature request — follow the discussion at [GitHub issue #255](https://github.com/WordPress/two-factor/issues/255).
+Yes. Go to **Settings → Two-Factor**, tick the roles under **Two-Factor Enforcement**, and click **Save Settings**. Users in those roles who haven't set up a two-factor method are asked for a code sent to their email address when they log in. New users in those roles get the Email method when their account is created. Users who already use another method, such as an authenticator app, keep it.
+
+Enforcement relies on the Email method, so **Email** must stay ticked under **Enabled Providers**. The settings page shows a warning if it isn't. Make sure your site can send email before you turn enforcement on, or users in those roles, including administrators, won't be able to log in. Turning enforcement off later doesn't remove the Email method from users who got it at registration.
+
+On Multisite, enforcement is set per site. The **Super Admin (network)** option covers network super admins who have no role on that site.
+
+Developers can change the result for individual users with the `two_factor_enabled_providers_for_user` and `two_factor_is_required_for_user` filters (see the Actions & Filters section above).
 
 
 == Screenshots ==
