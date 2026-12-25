@@ -32,6 +32,37 @@
 		}
 	};
 
+	var showError = function( response, status, $after ) {
+		var json = ( response && response.responseJSON ) || {},
+			$error = $( '#totp-setup-error' ),
+			$message;
+
+		if ( ! $error.length ) {
+			$error = $(
+				'<div class="error" id="totp-setup-error" role="alert"><p></p></div>'
+			).insertAfter( $after );
+		}
+
+		$message = $error.find( 'p' );
+		$message.text(
+			json.message || ( response && response.statusText ) || status || ''
+		);
+
+		if ( 'revalidation_required' === json.code && json.data && json.data.revalidate_url ) {
+			$message.append(
+				' ',
+				$( '<a class="button"></a>' )
+					.attr(
+						'href',
+						json.data.revalidate_url +
+							'&redirect_to=' +
+							encodeURIComponent( window.location.href.split( '#' )[ 0 ] + '#two-factor-options' )
+					)
+					.text( twoFactorTotpAdmin.revalidateLabel )
+			);
+		}
+	};
+
 	var checkbox = document.getElementById( 'enabled-Two_Factor_Totp' );
 
 	// Focus the auth code input when the checkbox is clicked.
@@ -63,22 +94,7 @@
 				}
 			} )
 				.fail( function( response, status ) {
-					var errorMessage =
-							( response &&
-								response.responseJSON &&
-								response.responseJSON.message ) ||
-							( response && response.statusText ) ||
-							status ||
-							'',
-						$error = $( '#totp-setup-error' );
-
-					if ( ! $error.length ) {
-						$error = $(
-							'<div class="error" id="totp-setup-error"><p></p></div>'
-						).insertAfter( $( '.totp-submit' ) );
-					}
-
-					$error.find( 'p' ).text( errorMessage );
+					showError( response, status, $( '.totp-submit' ) );
 
 					$( '#enabled-Two_Factor_Totp' )
 						.prop( 'checked', false )
@@ -98,6 +114,8 @@
 		'click',
 		'.button.reset-totp-key',
 		function( e ) {
+			var $button = $( this );
+
 			e.preventDefault();
 
 			wp.apiRequest( {
@@ -106,6 +124,8 @@
 				data: {
 					user_id: parseInt( twoFactorTotpAdmin.userId, 10 )
 				}
+			} ).fail( function( response, status ) {
+				showError( response, status, $button );
 			} ).then( function( response ) {
 				var totpUrl;
 
