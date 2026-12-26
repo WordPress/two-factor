@@ -162,7 +162,10 @@ jobs:
         with:
           timeout_minutes: 10
           max_attempts: 3
-          command: npm run env start -- --xdebug=coverage
+          # wp-env installs Xdebug with pecl, which the PHP 8.6 images no longer include, and
+          # the stable Xdebug release does not support PHP 8.6 yet. Coverage is only uploaded
+          # from the PHP 8.3 job, so 8.6 runs without it.
+          command: npm run env start ${{ matrix.php != '8.6' && '-- --xdebug=coverage' || '' }}
 
       # wp-env pulls the PHPUnit library from wordpress-develop trunk whenever the core
       # version has an -alpha suffix, which is the case between point releases on a
