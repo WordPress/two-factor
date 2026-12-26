@@ -217,6 +217,10 @@ class Two_Factor_Core {
 
 		$providers = self::get_default_providers();
 
+		// WordPress loads the plugin file before it calls this method, so the site setting is
+		// enforced here too. Lift it, or a disabled custom provider would leave its data behind.
+		remove_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers', PHP_INT_MAX );
+
 		/** This filter is documented in the get_providers() method */
 		$additional_providers = apply_filters( 'two_factor_providers', $providers );
 

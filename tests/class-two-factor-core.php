@@ -3452,6 +3452,68 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Plugin uninstall removes the data of a custom provider that is disabled in the site settings.
+	 *
+	 * @covers Two_Factor_Core::uninstall
+	 */
+	public function test_uninstall_removes_site_disabled_custom_provider_data() {
+		$custom_provider = new class() extends Two_Factor_Dummy {
+			/**
+			 * Allow the test to create an instance.
+			 */
+			public function __construct() {}
+
+			/**
+			 * User meta keys to delete on uninstall.
+			 *
+			 * @return array
+			 */
+			public static function uninstall_user_meta_keys() {
+				return array( '_two_factor_tests_custom_secret' );
+			}
+
+			/**
+			 * Options to delete on uninstall.
+			 *
+			 * @return array
+			 */
+			public static function uninstall_options() {
+				return array( 'two_factor_tests_custom_option' );
+			}
+		};
+
+		add_filter(
+			'two_factor_providers',
+			function ( $providers ) {
+				$providers['Two_Factor_Tests_Custom_Provider'] = '';
+				return $providers;
+			}
+		);
+		add_filter(
+			'two_factor_provider_classname_Two_Factor_Tests_Custom_Provider',
+			function () use ( $custom_provider ) {
+				return get_class( $custom_provider );
+			}
+		);
+
+		$user_id = self::factory()->user->create();
+		update_user_meta( $user_id, '_two_factor_tests_custom_secret', 'secret' );
+		update_option( 'two_factor_tests_custom_option', 'value' );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		$this->assertArrayNotHasKey(
+			'Two_Factor_Tests_Custom_Provider',
+			apply_filters( 'two_factor_providers', array() ),
+			'The custom provider is disabled by the site setting'
+		);
+
+		Two_Factor_Core::uninstall();
+
+		$this->assertSame( '', get_user_meta( $user_id, '_two_factor_tests_custom_secret', true ), 'User meta of the disabled custom provider was deleted' );
+		$this->assertFalse( get_option( 'two_factor_tests_custom_option' ), 'Option of the disabled custom provider was deleted' );
+	}
+
+	/**
 	 * Plugin uninstall removes the site-wide enabled providers option.
 	 *
 	 * @covers Two_Factor_Core::uninstall
