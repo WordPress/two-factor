@@ -1,7 +1,7 @@
 === Two Factor ===
 Contributors: georgestephanis, kasparsd, masteradhoc, valendesigns, stevenkword, jeffpaul, extendwings, sgrant, aaroncampbell, johnbillion, stevegrunwell, netweb, alihusnainarshad, passoniate
 Tags:         2fa, mfa, totp, authentication, security
-Tested up to: 7.1
+Tested up to: 7.2
 Stable tag:   0.17.0
 License:      GPL-2.0-or-later
 License URI:  https://spdx.org/licenses/GPL-2.0-or-later.html
@@ -178,7 +178,13 @@ As an administrator, go to **Users → All Users** in the WordPress admin, click
 
 = Can I require 2FA for all users or specific roles? =
 
-Not through the plugin's interface — there are no built-in enforcement settings. However, developers can use the `two_factor_providers_for_user` filter to control which providers are available per user or role, and combine it with custom logic to redirect users who haven't set up 2FA. Native enforcement support is a known and tracked feature request — follow the discussion at [GitHub issue #255](https://github.com/WordPress/two-factor/issues/255).
+Yes. Go to **Settings → Two-Factor**, tick the roles under **Two-Factor Enforcement**, and click **Save Settings**. Users in those roles who haven't set up a two-factor method are asked for a code sent to their email address when they log in. New users in those roles get the Email method when their account is created. Users who already use another method, such as an authenticator app, keep it.
+
+Enforcement relies on the Email method, so **Email** must stay ticked under **Enabled Providers**. The settings page shows a warning if it isn't. Make sure your site can send email before you turn enforcement on, or users in those roles, including administrators, won't be able to log in. Turning enforcement off later doesn't remove the Email method from users who got it at registration.
+
+On Multisite, enforcement is set per site. The **Super Admin (network)** option covers network super admins who have no role on that site.
+
+Developers can change the result for individual users with the `two_factor_enabled_providers_for_user` and `two_factor_is_required_for_user` filters (see the Actions & Filters section above).
 
 
 == Screenshots ==
