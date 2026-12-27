@@ -630,4 +630,19 @@ class Tests_Two_Factor_Backup_Codes extends WP_UnitTestCase {
 
 		$this->assertStringContainsString( ' data-no-auto-submit', $output );
 	}
+
+	/**
+	 * Verify the recovery code field asks 1Password to ignore it.
+	 *
+	 * @covers Two_Factor_Backup_Codes::authentication_page
+	 */
+	public function test_authentication_page_field_is_ignored_by_1password() {
+		$user = self::factory()->user->create_and_get();
+
+		ob_start();
+		$this->provider->authentication_page( $user );
+		$output = ob_get_clean();
+
+		$this->assertStringContainsString( ' data-1p-ignore ', $output );
+	}
 }
