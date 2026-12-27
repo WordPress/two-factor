@@ -4449,19 +4449,6 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify the eraser registration adds the plugin entry.
-	 *
-	 * @covers Two_Factor_Core::register_personal_data_eraser
-	 */
-	public function test_register_personal_data_eraser() {
-		$erasers = Two_Factor_Core::register_personal_data_eraser( array() );
-
-		$this->assertArrayHasKey( 'two-factor', $erasers );
-		$this->assertSame( array( 'Two_Factor_Core', 'personal_data_eraser' ), $erasers['two-factor']['callback'] );
-		$this->assertNotEmpty( $erasers['two-factor']['eraser_friendly_name'] );
-	}
-
-	/**
 	 * Verify the exporter returns nothing for an unknown email address.
 	 *
 	 * @covers Two_Factor_Core::personal_data_exporter
@@ -4511,7 +4498,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$values = array_combine( $names, wp_list_pluck( $items, 'value' ) );
 		$this->assertSame( 'Authenticator App, Email, Recovery Codes', $values['Enabled Two Factor methods'] );
 		$this->assertSame( 'Authenticator App', $values['Primary Two Factor method'] );
-		$this->assertEquals( 3, $values['Failed Two Factor login attempts'] );
+		$this->assertSame( '3', $values['Failed Two Factor login attempts'] );
 		$this->assertNotEmpty( $values['Last failed Two Factor login'] );
 		$this->assertNotEmpty( $values['Password reset by Two Factor'] );
 	}
@@ -4534,6 +4521,25 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		$this->assertSame( 'Email, Removed_Provider', $values['Enabled Two Factor methods'] );
 		$this->assertSame( 'Removed_Provider', $values['Primary Two Factor method'] );
+	}
+
+	/**
+	 * Verify malformed provider meta does not stop the export.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_handles_malformed_provider_meta() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email', array( 'Two_Factor_Totp' ) ) );
+		update_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, array( 'Two_Factor_Totp' ) );
+
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$items  = $response['data'][0]['data'];
+		$values = array_combine( wp_list_pluck( $items, 'name' ), wp_list_pluck( $items, 'value' ) );
+
+		$this->assertSame( 'Email, Unknown', $values['Enabled Two Factor methods'] );
+		$this->assertSame( 'Unknown', $values['Primary Two Factor method'] );
 	}
 
 	/**
@@ -4588,6 +4594,8 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertSame( "session-tokens-{$user->ID}-enabled-session", $enabled_item['item_id'] );
 
 		$values = array_combine( wp_list_pluck( $enabled_item['data'], 'name' ), wp_list_pluck( $enabled_item['data'], 'value' ) );
+		$this->assertArrayNotHasKey( 'Two Factor verified', $values );
+		$this->assertNotEmpty( $values['Two Factor enabled'] );
 		$this->assertStringContainsString( 'enabled during this session', $values['Two Factor method'] );
 	}
 
@@ -4605,14 +4613,14 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$names = wp_list_pluck( $items, 'name' );
 
 		$this->assertContains( 'Authenticator app (TOTP)', $names );
-		$this->assertContains( 'Last successful login', $names );
+		$this->assertContains( 'Last successful TOTP verification', $names );
 		$this->assertContains( 'Email login code', $names );
 		$this->assertContains( 'Recovery codes', $names );
 
 		$values = array_combine( $names, wp_list_pluck( $items, 'value' ) );
 		$this->assertSame( 'Configured', $values['Authenticator app (TOTP)'] );
-		$this->assertNotEmpty( $values['Last successful login'] );
-		$this->assertStringContainsString( 'was sent on', $values['Email login code'] );
+		$this->assertNotEmpty( $values['Last successful TOTP verification'] );
+		$this->assertStringContainsString( 'was generated on', $values['Email login code'] );
 		$this->assertStringContainsString( '10 unused codes', $values['Recovery codes'] );
 	}
 
@@ -4626,7 +4634,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$user     = $setup['user'];
 		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
 
-		$payload = wp_json_encode( $response );
+		$payload = wp_json_encode( $response, JSON_UNESCAPED_SLASHES );
 
 		foreach ( $setup['sensitive'] as $secret ) {
 			$this->assertStringNotContainsString( $secret, $payload );
@@ -4651,6 +4659,132 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		$this->assertContains( 'Authenticator app (TOTP)', $names );
 		$this->assertContains( 'Recovery codes', $names );
+	}
+
+	/**
+	 * Verify the exporter includes third-party providers that are disabled
+	 * in the site-wide settings, and keeps the site-wide filter in place.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_includes_site_disabled_third_party_providers() {
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		// Register a third-party provider before the site-wide filter runs.
+		$add_provider = static function ( $providers ) {
+			$providers['Two_Factor_Third_Party'] = '';
+			return $providers;
+		};
+		$map_class    = static function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_providers', $add_provider, 5 );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Third_Party', $map_class );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, 'Two_Factor_Third_Party' );
+
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+		$items    = wp_list_pluck( $response['data'][0]['data'], 'value', 'name' );
+
+		$this->assertSame( 'Dummy Method', $items['Primary Two Factor method'] );
+		$this->assertArrayNotHasKey( 'Two_Factor_Third_Party', Two_Factor_Core::get_providers() );
+
+		remove_filter( 'two_factor_providers', $add_provider, 5 );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Third_Party', $map_class );
+	}
+
+	/**
+	 * Verify the exporter skips a provider that has no export method.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_skips_provider_without_export_method() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+		};
+		$add_provider = static function ( $providers ) use ( $provider ) {
+			$providers['Two_Factor_Standalone'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+
+		$response = Two_Factor_Core::personal_data_exporter( self::factory()->user->create_and_get()->user_email );
+
+		$this->assertTrue( $response['done'] );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+	}
+
+	/**
+	 * Verify the eraser skips a provider that has no erasure methods.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_skips_provider_without_erasure_methods() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+		};
+		$add_provider = static function ( $providers ) use ( $provider ) {
+			$providers['Two_Factor_Standalone'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+
+		$response = Two_Factor_Core::personal_data_eraser( self::factory()->user->create_and_get()->user_email );
+
+		$this->assertTrue( $response['done'] );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+	}
+
+	/**
+	 * Verify format_privacy_timestamp() handles empty and set timestamps.
+	 *
+	 * @covers Two_Factor_Core::format_privacy_timestamp
+	 */
+	public function test_format_privacy_timestamp() {
+		$this->assertSame( '', Two_Factor_Core::format_privacy_timestamp( '' ) );
+		$this->assertSame( '', Two_Factor_Core::format_privacy_timestamp( 0 ) );
+
+		$timestamp = time() - 100;
+		$formatted = Two_Factor_Core::format_privacy_timestamp( $timestamp );
+
+		$this->assertNotEmpty( $formatted );
+		$this->assertStringContainsString( gmdate( 'Y', $timestamp ), $formatted );
+	}
+
+	/**
+	 * Verify the eraser registration adds the plugin entry.
+	 *
+	 * @covers Two_Factor_Core::register_personal_data_eraser
+	 */
+	public function test_register_personal_data_eraser() {
+		$erasers = Two_Factor_Core::register_personal_data_eraser( array() );
+
+		$this->assertArrayHasKey( 'two-factor', $erasers );
+		$this->assertSame( array( 'Two_Factor_Core', 'personal_data_eraser' ), $erasers['two-factor']['callback'] );
+		$this->assertNotEmpty( $erasers['two-factor']['eraser_friendly_name'] );
 	}
 
 	/**
@@ -4842,21 +4976,5 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertTrue( $response['items_removed'] );
 		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Privacy_Provider::TOKEN_META_KEY, true ) );
 		$this->assertSame( 10, has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
-	}
-
-	/**
-	 * Verify format_privacy_timestamp() handles empty and set timestamps.
-	 *
-	 * @covers Two_Factor_Core::format_privacy_timestamp
-	 */
-	public function test_format_privacy_timestamp() {
-		$this->assertSame( '', Two_Factor_Core::format_privacy_timestamp( '' ) );
-		$this->assertSame( '', Two_Factor_Core::format_privacy_timestamp( 0 ) );
-
-		$timestamp = time() - 100;
-		$formatted = Two_Factor_Core::format_privacy_timestamp( $timestamp );
-
-		$this->assertNotEmpty( $formatted );
-		$this->assertStringContainsString( gmdate( 'Y', $timestamp ), $formatted );
 	}
 }

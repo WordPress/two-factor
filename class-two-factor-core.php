@@ -3322,11 +3322,11 @@ class Two_Factor_Core {
 			);
 		}
 
-		$failed_attempts = get_user_meta( $user->ID, self::USER_FAILED_LOGIN_ATTEMPTS_KEY, true );
+		$failed_attempts = (int) get_user_meta( $user->ID, self::USER_FAILED_LOGIN_ATTEMPTS_KEY, true );
 		if ( $failed_attempts ) {
 			$data[] = array(
 				'name'  => __( 'Failed Two Factor login attempts', 'two-factor' ),
-				'value' => $failed_attempts,
+				'value' => (string) $failed_attempts,
 			);
 		}
 
@@ -3341,14 +3341,20 @@ class Two_Factor_Core {
 		if ( get_user_meta( $user->ID, self::USER_PASSWORD_WAS_RESET_KEY, true ) ) {
 			$data[] = array(
 				'name'  => __( 'Password reset by Two Factor', 'two-factor' ),
-				'value' => __( 'The password was reset after too many failed Two Factor attempts. A new password must be created to log in.', 'two-factor' ),
+				'value' => __( 'The password was reset after too many failed Two Factor attempts.', 'two-factor' ),
 			);
 		}
 
 		foreach ( $providers as $provider ) {
+			// A third-party provider may not extend Two_Factor_Provider.
+			if ( ! method_exists( $provider, 'privacy_export_data' ) ) {
+				continue;
+			}
+
 			$provider_data = $provider->privacy_export_data( $user );
 
-			if ( ! empty( $provider_data ) ) {
+			// A third-party override can return a non-array, which array_merge() rejects.
+			if ( ! empty( $provider_data ) && is_array( $provider_data ) ) {
 				$data = array_merge( $data, $provider_data );
 			}
 		}
@@ -3377,19 +3383,20 @@ class Two_Factor_Core {
 				continue;
 			}
 
+			// Without a provider, Two Factor was enabled during this session, not used to log in.
+			$verified = ! empty( $session['two-factor-provider'] );
+
 			$session_data = array(
 				array(
-					'name'  => __( 'Two Factor verified', 'two-factor' ),
+					'name'  => $verified ? __( 'Two Factor verified', 'two-factor' ) : __( 'Two Factor enabled', 'two-factor' ),
 					'value' => self::format_privacy_timestamp( $session['two-factor-login'] ),
 				),
-			);
-
-			// Without a provider, Two Factor was enabled in this session and no code was entered.
-			$session_data[] = array(
-				'name'  => __( 'Two Factor method', 'two-factor' ),
-				'value' => empty( $session['two-factor-provider'] )
-					? __( 'None, Two Factor was enabled during this session', 'two-factor' )
-					: self::get_privacy_provider_label( $session['two-factor-provider'], $providers ),
+				array(
+					'name'  => __( 'Two Factor method', 'two-factor' ),
+					'value' => $verified
+						? self::get_privacy_provider_label( $session['two-factor-provider'], $providers )
+						: __( 'None, Two Factor was enabled during this session', 'two-factor' ),
+				),
 			);
 
 			$export_items[] = array(
@@ -3413,11 +3420,16 @@ class Two_Factor_Core {
 	 *
 	 * @since 0.18.0
 	 *
-	 * @param string                $provider_key Provider key.
+	 * @param mixed                 $provider_key Provider key, as read from user or session meta.
 	 * @param Two_Factor_Provider[] $providers    Provider instances indexed by provider key.
 	 * @return string
 	 */
 	private static function get_privacy_provider_label( $provider_key, $providers ) {
+		// Malformed meta can hold an array, which isset() rejects with a TypeError.
+		if ( ! is_string( $provider_key ) ) {
+			return __( 'Unknown', 'two-factor' );
+		}
+
 		if ( isset( $providers[ $provider_key ] ) ) {
 			return $providers[ $provider_key ]->get_label();
 		}
@@ -3466,15 +3478,14 @@ class Two_Factor_Core {
 		);
 
 		foreach ( self::get_privacy_providers() as $provider ) {
-			$eraser_keys = $provider::privacy_eraser_user_meta_keys();
+			// A third-party provider may not extend Two_Factor_Provider.
+			$eraser_keys = method_exists( $provider, 'privacy_eraser_user_meta_keys' ) ? $provider::privacy_eraser_user_meta_keys() : array();
+			$stored_keys = method_exists( $provider, 'uninstall_user_meta_keys' ) ? $provider::uninstall_user_meta_keys() : array();
 
 			$meta_keys = array_merge( $meta_keys, $eraser_keys );
 
 			// Credentials the provider keeps are disclosed as retained.
-			$retained_keys = array_merge(
-				$retained_keys,
-				array_diff( $provider::uninstall_user_meta_keys(), $eraser_keys )
-			);
+			$retained_keys = array_merge( $retained_keys, array_diff( $stored_keys, $eraser_keys ) );
 		}
 
 		$items_removed = false;
@@ -3520,8 +3531,9 @@ class Two_Factor_Core {
 	 * Get all registered providers for the personal data exporter and eraser.
 	 *
 	 * Same as get_providers(), but providers that are disabled in the
-	 * site-wide settings are not removed from the list. Data stored for a
-	 * user must be exported and erased even while its provider is disabled.
+	 * site-wide settings, including third-party ones, are not removed from
+	 * the list. Data stored for a user must be exported even while its
+	 * provider is disabled.
 	 *
 	 * @since 0.18.0
 	 *
@@ -3530,22 +3542,17 @@ class Two_Factor_Core {
 	private static function get_privacy_providers() {
 		$providers = self::get_default_providers();
 
-		// Skip the site-wide setting filter so that disabled custom providers
-		// are kept, while other registration filters still run.
-		$site_filter_priority = has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' );
-		if ( false !== $site_filter_priority ) {
-			remove_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers', $site_filter_priority );
-		}
+		// Read the site-wide setting as never saved, so that its filter keeps
+		// disabled providers, including third-party ones, in the list.
+		add_filter( 'pre_option_' . self::ENABLED_PROVIDERS_OPTION_KEY, '__return_null' );
 
 		/** This filter is documented in the get_providers() method */
 		$additional_providers = apply_filters( 'two_factor_providers', $providers );
 
-		if ( false !== $site_filter_priority ) {
-			add_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers', $site_filter_priority );
-		}
+		remove_filter( 'pre_option_' . self::ENABLED_PROVIDERS_OPTION_KEY, '__return_null' );
 
 		// Merge them with the default providers so that default providers
-		// removed by another filter are still included.
+		// removed by other filters are still included.
 		if ( ! empty( $additional_providers ) ) {
 			$providers = array_merge( $providers, $additional_providers );
 		}
