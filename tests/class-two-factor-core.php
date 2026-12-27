@@ -4271,6 +4271,94 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Get the logins listed on the Users screen for a Two-Factor view.
+	 *
+	 * @param string $view  Either 'enabled' or 'disabled'.
+	 * @param int[]  $users User IDs to look at.
+	 * @return string[]
+	 */
+	private function get_users_in_two_factor_view( $view, $users ) {
+		$_GET['two_factor'] = $view;
+
+		$query = new WP_User_Query(
+			Two_Factor_Core::filter_users_list_query_args(
+				array(
+					'include' => $users,
+					'orderby' => 'login',
+				)
+			)
+		);
+
+		unset( $_GET['two_factor'] );
+
+		return wp_list_pluck( $query->get_results(), 'user_login' );
+	}
+
+	/**
+	 * Verify the Users screen views list users with and without Two-Factor.
+	 *
+	 * @covers Two_Factor_Core::filter_users_list_query_args
+	 */
+	public function test_users_views_split_users_by_two_factor_status() {
+		$never_set = self::factory()->user->create(
+			array(
+				'user_login' => 'view-a-never',
+				'role'       => 'author',
+			)
+		);
+		$emptied   = self::factory()->user->create(
+			array(
+				'user_login' => 'view-b-emptied',
+				'role'       => 'author',
+			)
+		);
+		$email     = self::factory()->user->create(
+			array(
+				'user_login' => 'view-c-email',
+				'role'       => 'author',
+			)
+		);
+		$editor    = self::factory()->user->create(
+			array(
+				'user_login' => 'view-d-editor',
+				'role'       => 'editor',
+			)
+		);
+		$users     = array( $never_set, $emptied, $email, $editor );
+
+		update_user_meta( $emptied, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array() );
+		update_user_meta( $email, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email' ) );
+
+		$this->assertSame( array( 'view-c-email' ), $this->get_users_in_two_factor_view( 'enabled', $users ) );
+		$this->assertSame( array( 'view-a-never', 'view-b-emptied', 'view-d-editor' ), $this->get_users_in_two_factor_view( 'disabled', $users ) );
+		$this->assertCount( 4, $this->get_users_in_two_factor_view( 'something-else', $users ) );
+
+		// Users in enforced roles are asked for an email code, so they count as enabled.
+		update_option( 'two_factor_enforced_roles', array( 'editor' ) );
+		$this->assertSame( array( 'view-c-email', 'view-d-editor' ), $this->get_users_in_two_factor_view( 'enabled', $users ) );
+		$this->assertSame( array( 'view-a-never', 'view-b-emptied' ), $this->get_users_in_two_factor_view( 'disabled', $users ) );
+		delete_option( 'two_factor_enforced_roles' );
+	}
+
+	/**
+	 * Verify the Two-Factor views are added and the selected one is marked as current.
+	 *
+	 * @covers Two_Factor_Core::filter_users_views
+	 */
+	public function test_filter_users_views() {
+		$_GET['two_factor'] = 'enabled';
+
+		$views = Two_Factor_Core::filter_users_views( array( 'all' => '<a href="users.php" class="current" aria-current="page">All</a>' ) );
+
+		unset( $_GET['two_factor'] );
+
+		$this->assertSame( array( 'all', 'two-factor-enabled', 'two-factor-disabled' ), array_keys( $views ) );
+		$this->assertStringNotContainsString( 'current', $views['all'] );
+		$this->assertStringContainsString( 'aria-current="page"', $views['two-factor-enabled'] );
+		$this->assertStringNotContainsString( 'aria-current', $views['two-factor-disabled'] );
+	}
+
+	/**
 	 * Verify filter_manage_users_columns() adds the two-factor column.
 	 *
 	 * @covers Two_Factor_Core::filter_manage_users_columns

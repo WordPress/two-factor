@@ -132,6 +132,8 @@ class Two_Factor_Core {
 		add_filter( 'manage_users_columns', array( __CLASS__, 'filter_manage_users_columns' ) );
 		add_filter( 'wpmu_users_columns', array( __CLASS__, 'filter_manage_users_columns' ) );
 		add_filter( 'manage_users_custom_column', array( __CLASS__, 'manage_users_custom_column' ), 10, 3 );
+		add_filter( 'views_users', array( __CLASS__, 'filter_users_views' ) );
+		add_filter( 'users_list_table_query_args', array( __CLASS__, 'filter_users_list_query_args' ) );
 
 		// 1. Prevent WP core from sending login cookies after username/password authentication (priority 30).
 		add_filter( 'authenticate', array( __CLASS__, 'filter_authenticate' ), 31 );
@@ -2619,6 +2621,133 @@ class Two_Factor_Core {
 		}
 
 		return esc_html( $provider->get_label() );
+	}
+
+	/**
+	 * Add "Two-Factor enabled" and "Two-Factor disabled" views next to the role views on the Users screen.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string[] $views Links keyed by view.
+	 * @return string[]
+	 */
+	public static function filter_users_views( $views ) {
+		$current = self::get_current_two_factor_view();
+		$labels  = array(
+			'enabled'  => __( 'Two-Factor enabled', 'two-factor' ),
+			'disabled' => __( 'Two-Factor disabled', 'two-factor' ),
+		);
+
+		foreach ( $labels as $status => $label ) {
+			$count = '';
+
+			// Core also leaves out the counts on sites with many users.
+			if ( ! wp_is_large_user_count() ) {
+				$query = new WP_User_Query(
+					array(
+						'fields'     => 'ID',
+						'number'     => 1,
+						'meta_query' => self::get_two_factor_status_meta_query( $status ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Skipped on sites with many users.
+					)
+				);
+
+				$count = sprintf( ' <span class="count">(%s)</span>', number_format_i18n( $query->get_total() ) );
+			}
+
+			$views[ 'two-factor-' . $status ] = sprintf(
+				'<a href="%s"%s>%s%s</a>',
+				esc_url( add_query_arg( 'two_factor', $status, 'users.php' ) ),
+				$status === $current ? ' class="current" aria-current="page"' : '',
+				esc_html( $label ),
+				$count
+			);
+		}
+
+		if ( $current && isset( $views['all'] ) ) {
+			$views['all'] = str_replace( ' class="current" aria-current="page"', '', $views['all'] );
+		}
+
+		return $views;
+	}
+
+	/**
+	 * Limit the Users screen to the selected Two-Factor view.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array $args WP_User_Query arguments.
+	 * @return array
+	 */
+	public static function filter_users_list_query_args( $args ) {
+		$current = self::get_current_two_factor_view();
+
+		if ( $current ) {
+			$args['meta_query'] = self::get_two_factor_status_meta_query( $current ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Only when an admin selects the view.
+		}
+
+		return $args;
+	}
+
+	/**
+	 * Get the Two-Factor view selected on the Users screen.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return string Either 'enabled', 'disabled' or an empty string.
+	 */
+	private static function get_current_two_factor_view() {
+		$view = isset( $_GET['two_factor'] ) ? $_GET['two_factor'] : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Only compared to a fixed list.
+
+		return in_array( $view, array( 'enabled', 'disabled' ), true ) ? $view : '';
+	}
+
+	/**
+	 * Build the meta query for users with or without Two-Factor.
+	 *
+	 * Users in enforced roles count as enabled, since they are asked for an email code.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string $status Either 'enabled' or 'disabled'.
+	 * @return array
+	 */
+	private static function get_two_factor_status_meta_query( $status ) {
+		global $wpdb;
+
+		$is_enabled = 'enabled' === $status;
+		$no_methods = array( '', maybe_serialize( array() ) );
+		$meta_query = array(
+			'relation' => $is_enabled ? 'OR' : 'AND',
+			array(
+				'relation' => 'OR',
+				array(
+					'key'     => self::ENABLED_PROVIDERS_USER_META_KEY,
+					'value'   => $no_methods,
+					'compare' => $is_enabled ? 'NOT IN' : 'IN',
+				),
+			),
+		);
+
+		if ( ! $is_enabled ) {
+			$meta_query[0][] = array(
+				'key'     => self::ENABLED_PROVIDERS_USER_META_KEY,
+				'compare' => 'NOT EXISTS',
+			);
+		}
+
+		$site_enabled = two_factor_get_enabled_providers_option();
+		if ( null === $site_enabled || in_array( 'Two_Factor_Email', $site_enabled, true ) ) {
+			// Core matches roles in the same way in WP_User_Query.
+			foreach ( (array) get_option( 'two_factor_enforced_roles', array() ) as $role ) {
+				$meta_query[] = array(
+					'key'     => $wpdb->get_blog_prefix() . 'capabilities',
+					'value'   => '"' . $role . '"',
+					'compare' => $is_enabled ? 'LIKE' : 'NOT LIKE',
+				);
+			}
+		}
+
+		return $meta_query;
 	}
 
 	/**
