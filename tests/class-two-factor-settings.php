@@ -61,6 +61,7 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 		unset( $_POST['two_factor_settings_submit'] );
 		unset( $_POST['two_factor_settings_nonce'] );
 		unset( $_POST['two_factor_enabled_providers'] );
+		unset( $_POST['two_factor_enforced_roles'] );
 		unset( $_REQUEST['two_factor_settings_nonce'] );
 		unset( $_REQUEST['_wp_http_referer'] );
 		set_current_screen( 'front' );
@@ -201,8 +202,6 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 		$_POST['two_factor_enforced_roles']  = array( 'two_factor_all_users' );
 
 		$output = $this->render_settings_page();
-
-		unset( $_POST['two_factor_enforced_roles'] );
 
 		$this->assertSame( array( 'two_factor_all_users' ), get_option( 'two_factor_enforced_roles' ) );
 		$this->assertSame( 1, preg_match( '/id="role_two_factor_all_users"[^>]*\bchecked\b/', $output ) );
