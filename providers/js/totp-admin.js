@@ -32,7 +32,7 @@
 		}
 	};
 
-	var showError = function( response, status, $after ) {
+	var showError = function( response, status, $after, hint ) {
 		var json = ( response && response.responseJSON ) || {},
 			$error = $( '#totp-setup-error' ),
 			$message;
@@ -49,6 +49,10 @@
 		);
 
 		if ( 'revalidation_required' === json.code && json.data && json.data.revalidate_url ) {
+			if ( hint ) {
+				$message.append( ' ', document.createTextNode( hint ) );
+			}
+
 			$message.append(
 				' ',
 				$( '<a class="button"></a>' )
@@ -94,7 +98,7 @@
 				}
 			} )
 				.fail( function( response, status ) {
-					showError( response, status, $( '.totp-submit' ) );
+					showError( response, status, $( '.totp-submit' ), twoFactorTotpAdmin.rescanHint );
 
 					$( '#enabled-Two_Factor_Totp' )
 						.prop( 'checked', false )

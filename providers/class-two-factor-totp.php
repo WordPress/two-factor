@@ -393,6 +393,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 				'userId'          => $user->ID,
 				'qrCodeAriaLabel' => __( 'Authenticator App QR Code', 'two-factor' ),
 				'revalidateLabel' => __( 'Revalidate now', 'two-factor' ),
+				'rescanHint'      => __( 'After you revalidate, scan the new QR code. Then remove the old entry from your authenticator app.', 'two-factor' ),
 			)
 		);
 		wp_enqueue_script( 'two-factor-totp-admin' );

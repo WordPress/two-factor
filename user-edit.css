@@ -89,3 +89,8 @@ body.jetpack-sso-form-display #loginform > div {
 	min-width: 205px;
 	min-height: 205px;
 }
+
+#totp-setup-error,
+#two-factor-backup-codes-error {
+	margin-top: 1em;
+}
