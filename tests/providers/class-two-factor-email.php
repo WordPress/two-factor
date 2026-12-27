@@ -783,17 +783,24 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify the email code field asks 1Password to ignore it.
+	 * Verify the email code field asks password managers to ignore it.
 	 *
-	 * @covers Two_Factor_Email::authentication_page
+	 * @covers Two_Factor_Provider::print_authcode_class_and_ignore_attributes
 	 */
-	public function test_authentication_page_field_is_ignored_by_1password() {
+	public function test_authentication_page_field_is_ignored_by_password_managers() {
 		$user = self::factory()->user->create_and_get();
 
 		ob_start();
 		$this->provider->authentication_page( $user );
-		$output = ob_get_clean();
+		$input = new WP_HTML_Tag_Processor( ob_get_clean() );
 
-		$this->assertStringContainsString( ' data-1p-ignore ', $output );
+		$this->assertTrue( $input->next_tag( array( 'class_name' => 'authcode' ) ) );
+		$this->assertSame( 'input authcode keeper-ignore', $input->get_attribute( 'class' ) );
+		$this->assertSame( '', $input->get_attribute( 'data-1p-ignore' ) );
+		$this->assertSame( '', $input->get_attribute( 'data-bwignore' ) );
+		$this->assertSame( 'other', $input->get_attribute( 'data-form-type' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-lpignore' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-protonpass-ignore' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-spignore' ) );
 	}
 }

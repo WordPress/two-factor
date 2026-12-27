@@ -626,4 +626,19 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 
 		$this->assertStringContainsString( ' data-no-auto-submit', $output );
 	}
+
+	/**
+	 * Verify password managers may still fill the authenticator app code.
+	 *
+	 * @covers Two_Factor_Totp::authentication_page
+	 */
+	public function test_authentication_page_field_is_not_ignored_by_password_managers() {
+		ob_start();
+		$this->provider->authentication_page( self::factory()->user->create_and_get() );
+		$output = ob_get_clean();
+
+		$this->assertStringContainsString( 'name="authcode"', $output );
+		$this->assertStringNotContainsString( 'keeper-ignore', $output );
+		$this->assertStringNotContainsString( 'data-1p-ignore', $output );
+	}
 }

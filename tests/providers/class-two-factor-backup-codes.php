@@ -632,17 +632,110 @@ class Tests_Two_Factor_Backup_Codes extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify the recovery code field asks 1Password to ignore it.
+	 * Verify the recovery code field asks password managers to ignore it.
 	 *
-	 * @covers Two_Factor_Backup_Codes::authentication_page
+	 * @covers Two_Factor_Provider::print_authcode_class_and_ignore_attributes
 	 */
-	public function test_authentication_page_field_is_ignored_by_1password() {
+	public function test_authentication_page_field_is_ignored_by_password_managers() {
 		$user = self::factory()->user->create_and_get();
 
 		ob_start();
 		$this->provider->authentication_page( $user );
+		$input = new WP_HTML_Tag_Processor( ob_get_clean() );
+
+		$this->assertTrue( $input->next_tag( array( 'class_name' => 'authcode' ) ) );
+		$this->assertSame( 'input authcode keeper-ignore', $input->get_attribute( 'class' ) );
+		$this->assertSame( '', $input->get_attribute( 'data-1p-ignore' ) );
+		$this->assertSame( '', $input->get_attribute( 'data-bwignore' ) );
+		$this->assertSame( 'other', $input->get_attribute( 'data-form-type' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-lpignore' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-protonpass-ignore' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-spignore' ) );
+	}
+
+	/**
+	 * Verify the ignore attributes can be filtered, and only the class and data attributes are printed.
+	 *
+	 * @covers Two_Factor_Provider::print_authcode_class_and_ignore_attributes
+	 */
+	public function test_password_manager_ignore_attributes_can_be_filtered() {
+		$provider_key = null;
+		$filter       = function ( $attributes, $key ) use ( &$provider_key ) {
+			$provider_key = $key;
+
+			unset( $attributes['class'], $attributes['data-lpignore'] );
+
+			$attributes['data-np-ignore']   = 'true';
+			$attributes['value']            = 'injected';
+			$attributes['data-x onfocus']   = 'injected';
+			$attributes['data-not-a-value'] = array();
+			$attributes['data-1p-ignore']   = false;
+			$attributes['data-digits']      = '1';
+
+			return $attributes;
+		};
+
+		add_filter( 'two_factor_password_manager_ignore_attributes', $filter, 10, 2 );
+
+		ob_start();
+		$this->provider->authentication_page( self::factory()->user->create_and_get() );
 		$output = ob_get_clean();
 
-		$this->assertStringContainsString( ' data-1p-ignore ', $output );
+		remove_filter( 'two_factor_password_manager_ignore_attributes', $filter, 10 );
+
+		$input = new WP_HTML_Tag_Processor( $output );
+		$this->assertTrue( $input->next_tag( array( 'class_name' => 'authcode' ) ) );
+
+		$this->assertSame( 'Two_Factor_Backup_Codes', $provider_key );
+		$this->assertSame( 'input authcode', $input->get_attribute( 'class' ) );
+		$this->assertSame( 'true', $input->get_attribute( 'data-np-ignore' ) );
+		$this->assertSame( '', $input->get_attribute( 'value' ) );
+		$this->assertNull( $input->get_attribute( 'data-lpignore' ) );
+		$this->assertNull( $input->get_attribute( 'data-1p-ignore' ) );
+		$this->assertSame( '8', $input->get_attribute( 'data-digits' ) );
+		$this->assertNull( $input->get_attribute( 'onfocus' ) );
+		$this->assertNull( $input->get_attribute( 'data-not-a-value' ) );
+		$this->assertStringNotContainsString( 'injected', $output );
+	}
+
+	/**
+	 * Verify a filter that returns a non-array leaves a usable field.
+	 *
+	 * @covers Two_Factor_Provider::print_authcode_class_and_ignore_attributes
+	 */
+	public function test_password_manager_ignore_attributes_filter_can_return_nothing() {
+		add_filter( 'two_factor_password_manager_ignore_attributes', '__return_false' );
+
+		ob_start();
+		$this->provider->authentication_page( self::factory()->user->create_and_get() );
+		$input = new WP_HTML_Tag_Processor( ob_get_clean() );
+
+		remove_filter( 'two_factor_password_manager_ignore_attributes', '__return_false' );
+
+		$this->assertTrue( $input->next_tag( array( 'class_name' => 'authcode' ) ) );
+		$this->assertSame( 'input authcode', $input->get_attribute( 'class' ) );
+		$this->assertNull( $input->get_attribute( 'data-1p-ignore' ) );
+	}
+
+	/**
+	 * Verify a class value that is not a string is not added to the field.
+	 *
+	 * @covers Two_Factor_Provider::print_authcode_class_and_ignore_attributes
+	 */
+	public function test_password_manager_ignore_attributes_class_must_be_a_string() {
+		$filter = function () {
+			return array( 'class' => array( 'injected' ) );
+		};
+
+		add_filter( 'two_factor_password_manager_ignore_attributes', $filter );
+
+		ob_start();
+		$this->provider->authentication_page( self::factory()->user->create_and_get() );
+		$input = new WP_HTML_Tag_Processor( ob_get_clean() );
+
+		remove_filter( 'two_factor_password_manager_ignore_attributes', $filter );
+
+		$this->assertTrue( $input->next_tag( array( 'class_name' => 'authcode' ) ) );
+		$this->assertSame( 'input authcode', $input->get_attribute( 'class' ) );
 	}
 }
