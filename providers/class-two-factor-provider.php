@@ -238,9 +238,9 @@ abstract class Two_Factor_Provider {
 	/**
 	 * Return the personal data that the provider stores for a user.
 	 *
-	 * Returns name-value pairs for the personal data exporter. Secrets and
-	 * hashes must not be included, describe the credential instead so that
-	 * the export file stays safe to share.
+	 * Returns a list of rows for the personal data exporter, each one an array
+	 * with a 'name' and a string 'value'. Secrets and hashes must not be
+	 * included, describe the credential instead.
 	 *
 	 * @since 0.18.0
 	 *

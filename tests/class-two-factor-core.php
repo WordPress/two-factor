@@ -4613,7 +4613,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$values = array_combine( $names, wp_list_pluck( $items, 'value' ) );
 		$this->assertSame( 'Configured', $values['Authenticator app (TOTP)'] );
 		$this->assertNotEmpty( $values['Last successful TOTP verification'] );
-		$this->assertStringContainsString( 'was sent on', $values['Email login code'] );
+		$this->assertStringContainsString( 'was generated on', $values['Email login code'] );
 		$this->assertStringContainsString( '10 unused codes', $values['Recovery codes'] );
 	}
 
@@ -4627,7 +4627,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$user     = $setup['user'];
 		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
 
-		$payload = wp_json_encode( $response );
+		$payload = wp_json_encode( $response, JSON_UNESCAPED_SLASHES );
 
 		foreach ( $setup['sensitive'] as $secret ) {
 			$this->assertStringNotContainsString( $secret, $payload );
@@ -4685,6 +4685,38 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		remove_filter( 'two_factor_providers', $add_provider, 5 );
 		remove_filter( 'two_factor_provider_classname_Two_Factor_Third_Party', $map_class );
+	}
+
+	/**
+	 * Verify the exporter skips a provider that has no export method.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_skips_provider_without_export_method() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+		};
+		$add_provider = static function ( $providers ) use ( $provider ) {
+			$providers['Two_Factor_Standalone'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+
+		$response = Two_Factor_Core::personal_data_exporter( self::factory()->user->create_and_get()->user_email );
+
+		$this->assertTrue( $response['done'] );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
 	}
 
 	/**

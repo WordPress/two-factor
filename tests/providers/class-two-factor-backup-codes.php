@@ -403,7 +403,7 @@ class Tests_Two_Factor_Backup_Codes extends WP_UnitTestCase {
 		$this->assertSame( 'Recovery codes', $data[0]['name'] );
 		$this->assertStringContainsString( '2 unused codes', $data[0]['value'] );
 
-		$payload = wp_json_encode( $data );
+		$payload = wp_json_encode( $data, JSON_UNESCAPED_SLASHES );
 		foreach ( $codes as $code ) {
 			$this->assertStringNotContainsString( $code, $payload );
 		}

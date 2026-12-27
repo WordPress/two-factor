@@ -3323,11 +3323,16 @@ class Two_Factor_Core {
 		if ( get_user_meta( $user->ID, self::USER_PASSWORD_WAS_RESET_KEY, true ) ) {
 			$data[] = array(
 				'name'  => __( 'Password reset by Two Factor', 'two-factor' ),
-				'value' => __( 'The password was reset after too many failed Two Factor attempts. A new password must be created to log in.', 'two-factor' ),
+				'value' => __( 'The password was reset after too many failed Two Factor attempts.', 'two-factor' ),
 			);
 		}
 
 		foreach ( $providers as $provider ) {
+			// A third-party provider may not extend Two_Factor_Provider.
+			if ( ! method_exists( $provider, 'privacy_export_data' ) ) {
+				continue;
+			}
+
 			$provider_data = $provider->privacy_export_data( $user );
 
 			// A third-party override can return a non-array, which array_merge() rejects.
@@ -3360,7 +3365,7 @@ class Two_Factor_Core {
 				continue;
 			}
 
-			// Without a provider, Two Factor was enabled in this session and no code was entered.
+			// Without a provider, Two Factor was enabled during this session, not used to log in.
 			$verified = ! empty( $session['two-factor-provider'] );
 
 			$session_data = array(

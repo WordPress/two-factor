@@ -508,7 +508,7 @@ class Two_Factor_Email extends Two_Factor_Provider {
 	/**
 	 * Return the personal data stored for a user for the exporter.
 	 *
-	 * The hashed token is never included, only when the code was sent.
+	 * The hashed token is never included, only when the code was generated.
 	 * The timestamp outlives the token after the code is consumed, so it
 	 * is reported on its own.
 	 *
@@ -529,7 +529,7 @@ class Two_Factor_Email extends Two_Factor_Provider {
 				'name'  => __( 'Email login code', 'two-factor' ),
 				'value' => sprintf(
 					/* translators: %s: date and time */
-					__( 'A code was sent on %s.', 'two-factor' ),
+					__( 'A code was generated on %s.', 'two-factor' ),
 					Two_Factor_Core::format_privacy_timestamp( $timestamp )
 				),
 			),

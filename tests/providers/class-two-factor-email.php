@@ -794,7 +794,7 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify privacy_export_data reports when the code was sent, not the hash.
+	 * Verify privacy_export_data reports when the code was generated, not the hash.
 	 *
 	 * @covers Two_Factor_Email::privacy_export_data
 	 */
@@ -806,7 +806,7 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 
 		$this->assertCount( 1, $data );
 		$this->assertSame( 'Email login code', $data[0]['name'] );
-		$this->assertStringContainsString( 'was sent on', $data[0]['value'] );
+		$this->assertStringContainsString( 'was generated on', $data[0]['value'] );
 
 		$payload = wp_json_encode( $data );
 		$this->assertStringNotContainsString( $token, $payload );
@@ -814,7 +814,7 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify privacy_export_data still reports the send time after the
+	 * Verify privacy_export_data still reports the generation time after the
 	 * token was consumed, because the timestamp meta stays stored.
 	 *
 	 * @covers Two_Factor_Email::privacy_export_data
@@ -827,6 +827,6 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 		$data = $this->provider->privacy_export_data( $user );
 
 		$this->assertCount( 1, $data );
-		$this->assertStringContainsString( 'was sent on', $data[0]['value'] );
+		$this->assertStringContainsString( 'was generated on', $data[0]['value'] );
 	}
 }
