@@ -1278,7 +1278,14 @@ class Two_Factor_Core {
 		login_header();
 
 		if ( ! empty( $error_msg ) ) {
-			echo '<div id="login_error"><strong>' . esc_html( $error_msg ) . '</strong><br></div>';
+			// Same markup as core login errors, so it gets the core styles.
+			wp_admin_notice(
+				esc_html( $error_msg ),
+				array(
+					'type' => 'error',
+					'id'   => 'login_error',
+				)
+			);
 		} elseif ( 'validate_2fa' === $action ) {
 			self::maybe_show_last_login_failure_notice( $user );
 		}

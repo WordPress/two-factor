@@ -20,6 +20,11 @@
 				: false,
 		halfLength = Math.floor( expectedLength / 2 );
 
+	// Announce the error together with the field, like core does for the password.
+	if ( inputEl && document.getElementById( 'login_error' ) ) {
+		inputEl.setAttribute( 'aria-describedby', 'login_error' );
+	}
+
 	if ( inputEl ) {
 		inputEl.addEventListener( 'input', function() {
 			var sanitized = this.value

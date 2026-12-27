@@ -4271,6 +4271,25 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify login_html() prints errors with the core notice markup.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_error_uses_core_notice_markup() {
+		$user = $this->get_dummy_user();
+
+		ob_start();
+		Two_Factor_Core::login_html( $user, 'nonce', '', 'Wrong <b>code</b>', 'Two_Factor_Dummy' );
+		$output = ob_get_clean();
+
+		// The order of the attributes differs between WordPress versions.
+		$this->assertSame( 1, preg_match( '#<div [^>]*id="login_error"[^>]*><p>Wrong &lt;b&gt;code&lt;/b&gt;</p></div>#', $output, $matches ) );
+		$this->assertStringContainsString( 'class="notice notice-error"', $matches[0] );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
 	 * Verify filter_manage_users_columns() adds the two-factor column.
 	 *
 	 * @covers Two_Factor_Core::filter_manage_users_columns
