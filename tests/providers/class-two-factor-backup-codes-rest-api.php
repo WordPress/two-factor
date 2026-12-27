@@ -233,4 +233,35 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 
 		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
 	}
+
+	/**
+	 * Verify that generating codes still flags the session when Backup Codes was
+	 * already enabled but had no codes, so the new codes give the user their first factor.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 * @covers Two_Factor_Core::maybe_mark_current_session_two_factor
+	 */
+	public function test_generate_codes_marks_session_when_backup_codes_enabled_without_codes() {
+		$this->set_up_session_for_user( self::$admin_id );
+
+		update_user_meta( self::$admin_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Backup_Codes' ) );
+		delete_user_meta( self::$admin_id, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY );
+
+		$this->assertFalse( Two_Factor_Core::is_user_using_two_factor( self::$admin_id ) );
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'enable_provider' => true,
+			)
+		);
+
+		$response = rest_do_request( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertNotFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
 }
