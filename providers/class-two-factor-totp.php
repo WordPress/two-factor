@@ -32,6 +32,11 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	const DEFAULT_TIME_STEP_SEC       = 30;
 	const DEFAULT_TIME_STEP_ALLOWANCE = 4;
 
+	// Decoded secret length accepted at setup. Shorter secrets are padded by calc_totp(),
+	// so their codes would not match a standard authenticator app.
+	const MIN_KEY_BYTES = 20;  // DEFAULT_KEY_BIT_SIZE / 8: what generate_key() produces (RFC 4226 section 4).
+	const MAX_KEY_BYTES = 128; // Sanity cap; real secrets are 20 to 64 bytes.
+
 	/**
 	 * Characters used in base32 encoding.
 	 *
@@ -204,12 +209,20 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 * @return WP_Error|array Array of data on success, WP_Error on error.
 	 */
 	public function rest_delete_totp( $request ) {
-		$user_id = $request['user_id'];
-		$user    = get_user_by( 'id', $user_id );
+		$user_id                  = $request['user_id'];
+		$user                     = get_user_by( 'id', $user_id );
+		$enabled_providers_before = Two_Factor_Core::get_enabled_providers_for_user( $user_id );
 
 		if ( ! Two_Factor_Core::disable_provider_for_user( $user_id, 'Two_Factor_Totp' ) ) {
 			return new WP_Error( 'db_error', __( 'Unable to disable TOTP provider for this user.', 'two-factor' ), array( 'status' => 500 ) );
 		}
+
+		Two_Factor_Core::notify_user_two_factor_settings_changed(
+			$user,
+			Two_Factor_Core::get_enabled_providers_for_user( $user_id ),
+			$enabled_providers_before,
+			false
+		);
 
 		$this->delete_user_totp_key( $user_id );
 
@@ -238,8 +251,21 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 		$key  = $request['key'];
 		$code = preg_replace( '/\s+/', '', $request['code'] );
 
-		if ( ! $this->is_valid_key( $key ) ) {
+		if ( ! $this->is_valid_key_format( $key ) ) {
 			return new WP_Error( 'invalid_key', __( 'Invalid Two Factor Authentication secret key.', 'two-factor' ), array( 'status' => 400 ) );
+		}
+
+		if ( ! $this->is_valid_key_length( $key ) ) {
+			return new WP_Error(
+				'invalid_key_length',
+				sprintf(
+					/* translators: 1: minimum secret key length in bytes, 2: maximum secret key length in bytes. */
+					__( 'The secret key must decode to between %1$d and %2$d bytes.', 'two-factor' ),
+					self::MIN_KEY_BYTES,
+					self::MAX_KEY_BYTES
+				),
+				array( 'status' => 400 )
+			);
 		}
 
 		if ( ! $this->is_valid_authcode( $key, $code ) ) {
@@ -250,8 +276,19 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 			return new WP_Error( 'db_error', __( 'Unable to save Two Factor Authentication code. Please re-scan the QR code and enter the code provided by your application.', 'two-factor' ), array( 'status' => 500 ) );
 		}
 
-		if ( $request->get_param( 'enable_provider' ) && ! Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Totp' ) ) {
-			return new WP_Error( 'db_error', __( 'Unable to enable TOTP provider for this user.', 'two-factor' ), array( 'status' => 500 ) );
+		if ( $request->get_param( 'enable_provider' ) ) {
+			$enabled_providers_before = Two_Factor_Core::get_enabled_providers_for_user( $user_id );
+
+			if ( ! Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Totp' ) ) {
+				return new WP_Error( 'db_error', __( 'Unable to enable TOTP provider for this user.', 'two-factor' ), array( 'status' => 500 ) );
+			}
+
+			Two_Factor_Core::notify_user_two_factor_settings_changed(
+				$user,
+				Two_Factor_Core::get_enabled_providers_for_user( $user_id ),
+				$enabled_providers_before,
+				false
+			);
 		}
 
 		ob_start();
@@ -275,7 +312,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 * @return string
 	 */
 	public static function generate_qr_code_url( $user, $secret_key ) {
-		$issuer = get_bloginfo( 'name', 'display' );
+		$issuer = wp_specialchars_decode( get_option( 'blogname' ), ENT_QUOTES );
 
 		/**
 		 * Filters the Issuer for the TOTP.
@@ -342,7 +379,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 * @codeCoverageIgnore
 	 */
 	public function user_two_factor_options( $user ) {
-		if ( ! isset( $user->ID ) ) {
+		if ( ! ( $user instanceof WP_User ) ) {
 			return;
 		}
 
@@ -366,7 +403,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 			$key      = $this->generate_key();
 			$totp_url = $this->generate_qr_code_url( $user, $key );
 			?>
-			<p>
+			<p class="description">
 				<?php esc_html_e( 'Please follow these steps in order to complete setup:', 'two-factor' ); ?>
 			</p>
 			<ol class="totp-steps">
@@ -378,7 +415,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 					<p id="two-factor-qr-code">
 						<a href="<?php echo esc_url( $totp_url, array( 'otpauth' ) ); ?>">
 							<?php esc_html_e( 'Loading…', 'two-factor' ); ?>
-							<img src="<?php echo esc_url( admin_url( 'images/spinner.gif' ) ); ?>" alt="" />
+							<img src="<?php echo esc_url( admin_url( 'images/spinner.gif' ) ); ?>" alt="">
 						</a>
 					</p>
 					<p>
@@ -396,16 +433,16 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 				<li>
 					<p><?php esc_html_e( 'Enter the code generated by the Authenticator app to complete the setup:', 'two-factor' ); ?></p>
 					<p>
-						<input type="hidden" id="two-factor-totp-key" name="two-factor-totp-key" value="<?php echo esc_attr( $key ); ?>" />
+						<input type="hidden" id="two-factor-totp-key" name="two-factor-totp-key" value="<?php echo esc_attr( $key ); ?>">
 						<label for="two-factor-totp-authcode">
 							<?php esc_html_e( 'Authentication Code:', 'two-factor' ); ?>
 							<?php
 								/* translators: Example auth code. */
 								$placeholder = sprintf( __( 'eg. %s', 'two-factor' ), '123456' );
 							?>
-							<input type="text" inputmode="numeric" name="two-factor-totp-authcode" id="two-factor-totp-authcode" class="input" value="" size="20" pattern="[0-9 ]*" placeholder="<?php echo esc_attr( $placeholder ); ?>" autocomplete="off" />
+							<input type="text" inputmode="numeric" name="two-factor-totp-authcode" id="two-factor-totp-authcode" class="input" value="" size="20" pattern="[0-9 ]*" placeholder="<?php echo esc_attr( $placeholder ); ?>" autocomplete="off">
 						</label>
-						<input type="submit" class="button totp-submit" name="two-factor-totp-submit" value="<?php esc_attr_e( 'Verify', 'two-factor' ); ?>" />
+						<input type="submit" class="button totp-submit" name="two-factor-totp-submit" value="<?php esc_attr_e( 'Verify', 'two-factor' ); ?>">
 					</p>
 					<p class="description">
 						<?php
@@ -435,7 +472,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 			wp_enqueue_script( 'two-factor-totp-qrcode' );
 			?>
 		<?php else : ?>
-			<p class="success">
+			<p class="description success">
 				<?php esc_html_e( 'An authenticator app is currently configured. You will need to re-scan the QR code on all devices if reset.', 'two-factor' ); ?>
 			</p>
 			<p>
@@ -469,7 +506,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 * @param int    $user_id User ID.
 	 * @param string $key TOTP secret key.
 	 *
-	 * @return boolean If the key was stored successfully.
+	 * @return int|bool Meta ID if the key did not exist, true on update, false on failure.
 	 */
 	public function set_user_totp_key( $user_id, $key ) {
 		return update_user_meta( $user_id, self::SECRET_META_KEY, $key );
@@ -490,22 +527,49 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	}
 
 	/**
-	 * Check if the TOTP secret key has a proper format.
+	 * Check if the TOTP secret key has a proper format and length.
+	 *
+	 * The key must be base32 and decode to between MIN_KEY_BYTES and MAX_KEY_BYTES.
 	 *
 	 * @since 0.2.0
+	 * @since 0.18.0 Key length must decode to between MIN_KEY_BYTES and MAX_KEY_BYTES bytes.
 	 *
 	 * @param  string $key TOTP secret key.
 	 *
 	 * @return boolean
 	 */
 	public function is_valid_key( $key ) {
-		$check = sprintf( '/^[%s]+$/', self::$base_32_chars );
+		return $this->is_valid_key_format( $key ) && $this->is_valid_key_length( $key );
+	}
 
-		if ( 1 === preg_match( $check, $key ) ) {
-			return true;
+	/**
+	 * Check if the TOTP secret key contains only base32 characters.
+	 *
+	 * @param string $key TOTP secret key.
+	 * @return boolean
+	 */
+	private function is_valid_key_format( $key ) {
+		// The D modifier stops `$` from also matching before a trailing newline.
+		$check = sprintf( '/^[%s]+$/D', self::$base_32_chars );
+
+		return is_string( $key ) && 1 === preg_match( $check, $key );
+	}
+
+	/**
+	 * Check if the TOTP secret key decodes to an allowed length.
+	 *
+	 * @param string $key TOTP secret key.
+	 * @return boolean
+	 */
+	private function is_valid_key_length( $key ) {
+		if ( ! is_string( $key ) ) {
+			return false;
 		}
 
-		return false;
+		// Each base32 character holds 5 bits, and base32_decode() drops a partial trailing byte.
+		$bytes = intdiv( strlen( $key ) * 5, 8 );
+
+		return $bytes >= self::MIN_KEY_BYTES && $bytes <= self::MAX_KEY_BYTES;
 	}
 
 	/**
@@ -532,7 +596,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 * @since 0.8.0
 	 *
 	 * @param WP_User $user WP_User object of the logged-in user.
-	 * @param int     $code The TOTP token to validate.
+	 * @param string  $code The TOTP token to validate.
 	 *
 	 * @return bool Whether the code is valid for the user and a newer code has not been used.
 	 */
@@ -643,7 +707,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 */
 	public static function generate_key( $bitsize = self::DEFAULT_KEY_BIT_SIZE ) {
 		$bytes  = ceil( $bitsize / 8 );
-		$secret = wp_generate_password( $bytes, true, true );
+		$secret = wp_generate_password( (int) $bytes, true, true );
 
 		return self::base32_encode( $secret );
 	}
@@ -662,11 +726,11 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 		if ( 8 === PHP_INT_SIZE ) {
 			return pack( 'J', $value );
 		}
-	
+
 		// 32-bit PHP fallback
 		$higher = ( $value >> 32 ) & 0xFFFFFFFF;
 		$lower  = $value & 0xFFFFFFFF;
-	
+
 		return pack( 'NN', $higher, $lower );
 	}
 
@@ -745,7 +809,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 				( ord( $hash[ $offset + 3 ] ) & 0xff )
 			) % pow( 10, $digits );
 
-		return str_pad( $code, $digits, '0', STR_PAD_LEFT );
+		return str_pad( (string) $code, $digits, '0', STR_PAD_LEFT );
 	}
 
 	/**
@@ -775,6 +839,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 	 */
 	public function authentication_page( $user ) {
 		require_once ABSPATH . '/wp-admin/includes/template.php';
+
 		?>
 		<?php
 		/** This action is documented in providers/class-two-factor-backup-codes.php */
@@ -789,7 +854,7 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 		?>
 		<p>
 			<label for="authcode"><?php esc_html_e( 'Authentication Code:', 'two-factor' ); ?></label>
-			<input type="text" inputmode="numeric" name="authcode" id="authcode" class="input authcode" value="" size="20" pattern="[0-9 ]*" placeholder="123 456" autocomplete="one-time-code" data-digits="<?php echo esc_attr( self::DEFAULT_DIGIT_COUNT ); ?>" />
+			<input type="text" inputmode="numeric" name="authcode" id="authcode" class="input authcode" value="" size="20" pattern="[0-9 ]*" placeholder="123 456" autocomplete="one-time-code" data-digits="<?php echo esc_attr( (string) self::DEFAULT_DIGIT_COUNT ); ?>"<?php echo esc_attr( $this->is_authcode_auto_submit_enabled() ? '' : ' data-no-auto-submit' ); ?>>
 		</p>
 		<?php
 		/** This action is documented in providers/class-two-factor-backup-codes.php */
@@ -818,14 +883,14 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 		$binary_string = '';
 
 		foreach ( str_split( $input ) as $character ) {
-			$binary_string .= str_pad( base_convert( ord( $character ), 10, 2 ), 8, '0', STR_PAD_LEFT );
+			$binary_string .= str_pad( base_convert( (string) ord( $character ), 10, 2 ), 8, '0', STR_PAD_LEFT );
 		}
 
 		$five_bit_sections = str_split( $binary_string, 5 );
 		$base32_string     = '';
 
 		foreach ( $five_bit_sections as $five_bit_section ) {
-			$base32_string .= self::$base_32_chars[ base_convert( str_pad( $five_bit_section, 5, '0' ), 2, 10 ) ];
+			$base32_string .= self::$base_32_chars[ (int) base_convert( str_pad( $five_bit_section, 5, '0' ), 2, 10 ) ];
 		}
 
 		return $base32_string;
