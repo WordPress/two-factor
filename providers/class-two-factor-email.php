@@ -284,6 +284,8 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		$remote_ip   = $this->get_client_ip();
 		$ttl_minutes = (int) ceil( $this->user_token_ttl( $user->ID ) / MINUTE_IN_SECONDS );
 
+		$switched_locale = switch_to_user_locale( $user->ID );
+
 		$subject = wp_strip_all_tags(
 			sprintf(
 				/* translators: 1: site name, 2: login verification code */
@@ -356,7 +358,13 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		 */
 		$message = apply_filters( 'two_factor_email_token_message', $message, $token, $user->ID );
 
-		return wp_mail( $user->user_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail
+		$sent = wp_mail( $user->user_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**

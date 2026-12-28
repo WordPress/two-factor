@@ -2343,6 +2343,8 @@ class Two_Factor_Core {
 	 * @return bool `true` if the email was sent, `false` if it failed.
 	 */
 	public static function notify_user_password_reset( $user ) {
+		$switched_locale = switch_to_user_locale( $user->ID );
+
 		$user_message = sprintf(
 			/* translators: 1: username, 2: site URL, 3: URL to password best-practices article, 4: URL to reset password */
 			__(
@@ -2360,7 +2362,13 @@ class Two_Factor_Core {
 		);
 		$user_message = str_replace( "\t", '', $user_message );
 
-		return wp_mail( $user->user_email, __( 'Your password was compromised and has been reset', 'two-factor' ), $user_message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+		$sent = wp_mail( $user->user_email, __( 'Your password was compromised and has been reset', 'two-factor' ), $user_message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**
@@ -2374,7 +2382,12 @@ class Two_Factor_Core {
 	 */
 	public static function notify_admin_user_password_reset( $user ) {
 		$admin_email = get_option( 'admin_email' );
-		$subject     = sprintf(
+		$admin_user  = get_user_by( 'email', $admin_email );
+
+		// Same as core does for emails to the site admin.
+		$switched_locale = $admin_user ? switch_to_user_locale( $admin_user->ID ) : switch_to_locale( get_locale() );
+
+		$subject = sprintf(
 			/* translators: %s: username */
 			__( 'Compromised password for %s has been reset', 'two-factor' ),
 			esc_html( $user->user_login )
@@ -2396,7 +2409,13 @@ class Two_Factor_Core {
 		);
 		$message = str_replace( "\t", '', $message );
 
-		return wp_mail( $admin_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the site admin.
+		$sent = wp_mail( $admin_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the site admin.
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**
