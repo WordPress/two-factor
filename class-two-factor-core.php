@@ -1057,7 +1057,7 @@ class Two_Factor_Core {
 		// Delegate validation to the provider.
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		$assertion_json = wp_unslash( $_POST['two_factor_passkey_assertion'] );
-		$is_valid = $passkey_provider->validate_passwordless_assertion( $user_obj, $assertion_json );
+		$is_valid       = $passkey_provider->validate_passwordless_assertion( $user_obj, $assertion_json );
 
 		if ( is_wp_error( $is_valid ) ) {
 			return $is_valid;
