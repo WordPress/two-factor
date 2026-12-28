@@ -234,4 +234,20 @@ abstract class Two_Factor_Provider {
 	public static function uninstall_options() {
 		return array();
 	}
+
+	/**
+	 * Return the personal data that the provider stores for a user.
+	 *
+	 * Returns a list of rows for the personal data exporter, each one an array
+	 * with a 'name' and a string 'value'. Secrets and hashes must not be
+	 * included, describe the credential instead.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user WP_User object of the user.
+	 * @return array
+	 */
+	public function privacy_export_data( $user ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- Base implementation keeps the provider interface signature but does not use the user.
+		return array();
+	}
 }
