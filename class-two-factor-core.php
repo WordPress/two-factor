@@ -1286,7 +1286,7 @@ class Two_Factor_Core {
 					'id'   => 'login_error',
 				)
 			);
-		} elseif ( 'validate_2fa' === $action ) {
+		} else {
 			self::maybe_show_last_login_failure_notice( $user );
 		}
 		?>
@@ -1922,8 +1922,6 @@ class Two_Factor_Core {
 		}
 
 		self::delete_login_nonce( $user->ID );
-		delete_user_meta( $user->ID, self::USER_RATE_LIMIT_KEY );
-		delete_user_meta( $user->ID, self::USER_FAILED_LOGIN_ATTEMPTS_KEY );
 
 		$rememberme = false;
 		if ( ! empty( $_REQUEST['rememberme'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Request read only after successful verify_login_nonce() in this request.
@@ -2255,6 +2253,9 @@ class Two_Factor_Core {
 				__( 'ERROR: Invalid verification code.', 'two-factor' )
 			);
 		}
+
+		// A valid code ends the waiting time and the count of failed attempts, for logins and revalidations.
+		self::clear_login_rate_limit( $user );
 
 		return true;
 	}

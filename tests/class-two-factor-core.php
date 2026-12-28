@@ -4155,6 +4155,45 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify a valid code clears earlier failed attempts, also when revalidating a session.
+	 *
+	 * @covers Two_Factor_Core::process_provider
+	 */
+	public function test_process_provider_valid_code_clears_failed_attempts() {
+		$user = $this->get_dummy_user();
+		wp_set_current_user( $user->ID );
+
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 3 );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, time() - HOUR_IN_SECONDS );
+
+		$this->assertTrue( Two_Factor_Core::process_provider( Two_Factor_Dummy::get_instance(), $user, true ) );
+		$this->assertSame( '', get_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ) );
+		$this->assertSame( '', get_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ) );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Verify the revalidation screen shows earlier failed attempts, since a valid code clears them.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_revalidation_shows_failed_attempts() {
+		$user = $this->get_dummy_user();
+
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 3 );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, time() - HOUR_IN_SECONDS );
+
+		ob_start();
+		Two_Factor_Core::login_html( $user, 'nonce', '', '', 'Two_Factor_Dummy', 'revalidate_2fa' );
+		$output = ob_get_clean();
+
+		$this->assertStringContainsString( 'id="login_notice"', $output );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
 	 * Verify process_provider() returns true when authentication succeeds.
 	 *
 	 * @covers Two_Factor_Core::process_provider
