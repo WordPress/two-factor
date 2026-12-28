@@ -4217,6 +4217,49 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Ensure saving a profile doesn't turn two-factor off when none of the user's methods can be used,
+	 * and that an administrator can still turn it off.
+	 *
+	 * @covers Two_Factor_Core::user_two_factor_options
+	 * @covers Two_Factor_Core::user_two_factor_options_update
+	 */
+	public function test_user_two_factor_options_update_keeps_unusable_methods() {
+		$user  = self::factory()->user->create_and_get();
+		$admin = self::factory()->user->create_and_get( array( 'role' => 'administrator' ) );
+		$key   = '_nonce_user_two_factor_options';
+
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Backup_Codes' ) );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Backup_Codes' ) );
+		wp_set_current_user( $admin->ID );
+
+		try {
+			$output = $this->render_user_two_factor_options( $user );
+			$this->assertMatchesRegularExpression( '/id="enabled-Two_Factor_Backup_Codes"[^>]*checked/', $output, 'The unusable method stays ticked' );
+			$this->assertDoesNotMatchRegularExpression( '/id="enabled-Two_Factor_Totp"[^>]*checked/', $output );
+
+			$nonce            = wp_create_nonce( 'user_two_factor_options' );
+			$_POST[ $key ]    = $nonce;
+			$_REQUEST[ $key ] = $nonce;
+
+			// Saved with the boxes as shown. A method that was never set up still can't be enabled.
+			$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array( 'Two_Factor_Backup_Codes', 'Two_Factor_Totp' );
+			Two_Factor_Core::user_two_factor_options_update( $user->ID );
+			$this->assertSame( array( 'Two_Factor_Backup_Codes' ), get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true ) );
+			$this->assertTrue( Two_Factor_Core::is_user_using_two_factor( $user->ID ) );
+
+			// Unticking the method still turns two-factor off.
+			$_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] = array( '' );
+			Two_Factor_Core::user_two_factor_options_update( $user->ID );
+			$this->assertFalse( Two_Factor_Core::is_user_using_two_factor( $user->ID ) );
+		} finally {
+			unset( $_POST[ $key ], $_REQUEST[ $key ], $_POST[ Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY ] );
+			delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+			$this->reset_profile_errors();
+			wp_set_current_user( 0 );
+		}
+	}
+
+	/**
 	 * Ensure the fallback filter is told why it runs, and that its return value is used.
 	 *
 	 * @covers Two_Factor_Core::get_available_providers_for_user

@@ -2867,8 +2867,9 @@ class Two_Factor_Core {
 
 		if ( is_wp_error( $available_providers ) ) {
 			// Already surfaced via self::add_error() in user_two_factor_options(); avoid treating the WP_Error
-			// as an array of providers here.
-			$available_providers = array();
+			// as an array of providers here. Keep the enabled methods ticked, so that saving an unrelated
+			// change on the profile doesn't turn two-factor off.
+			$available_providers = array_intersect_key( $providers, array_flip( self::get_enabled_providers_for_user( $user ) ) );
 		}
 
 		// Move the recommended providers first.
@@ -3094,9 +3095,13 @@ class Two_Factor_Core {
 			// Enable only the available providers.
 			$enabled_providers = array_intersect_key( $providers, array_flip( $enabled_providers ) );
 
+			// If none of the user's methods can be used, the ones left ticked stay enabled. Removing them would
+			// let the user log in with a password alone.
+			$unusable_providers = is_wp_error( self::get_available_providers_for_user( $user ) ) ? $existing_providers : array();
+
 			// Ensure the enabled providers are configured and can be enabled.
 			foreach ( $enabled_providers as $provider_key => $provider ) {
-				if ( ! $provider->is_available_for_user( $user ) ) {
+				if ( ! $provider->is_available_for_user( $user ) && ! in_array( $provider_key, $unusable_providers, true ) ) {
 					unset( $enabled_providers[ $provider_key ] );
 
 					self::add_error(
