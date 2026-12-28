@@ -337,6 +337,10 @@ class Tests_Two_Factor_CLI_Command extends WP_UnitTestCase {
 		$item = $this->last_format()['items'][0];
 		$this->assertSame( 'true', $item['using_2fa'] );
 		$this->assertSame( '', $item['primary_provider'] );
+		$warnings = WP_CLI::get_logs( 'warning' );
+		$this->assertCount( 1, $warnings, 'The reason is shown once' );
+		$this->assertStringContainsString( '(Two_Factor_Totp)', $warnings[0]['message'], 'Names the enabled method' );
+		$this->assertStringContainsString( 'wp two-factor disable ' . $this->user->ID, $warnings[0]['message'], 'Gives the command that unlocks the user' );
 	}
 
 	/*

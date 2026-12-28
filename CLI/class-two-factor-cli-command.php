@@ -145,7 +145,7 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 				'user_id'                => $user->ID,
 				'user_login'             => $user->user_login,
 				'using_2fa'              => $using_2fa ? 'true' : 'false',
-				'primary_provider'       => $primary && ! is_wp_error( $primary ) ? $primary->get_key() : '',
+				'primary_provider'       => $primary_key,
 				'enabled_providers'      => implode( ', ', $enabled_providers ),
 				'backup_codes_remaining' => $backup_codes_remaining,
 			),
@@ -297,7 +297,8 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 	 */
 	private function describe_unavailable_methods( $error, $user ) {
 		$data = $error->get_error_data();
-		if ( 'no_available_2fa_methods' !== $error->get_error_code() || ! is_array( $data ) ) {
+		$code = $error->get_error_code();
+		if ( ! in_array( $code, array( 'no_available_2fa_methods', 'no_usable_2fa_methods' ), true ) || ! is_array( $data ) ) {
 			return $error->get_error_message();
 		}
 
@@ -305,6 +306,16 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 		$fallback = isset( $data['fallback_provider'] ) && is_string( $data['fallback_provider'] ) && '' !== $data['fallback_provider']
 			? $data['fallback_provider']
 			: __( 'none', 'two-factor' );
+
+		if ( 'no_usable_2fa_methods' === $code ) {
+			return sprintf(
+				/* translators: 1: comma-separated provider class names, 2: fallback provider class name, 3: user ID */
+				__( 'None of this user\'s two-factor methods can be used (%1$s), and the fallback (%2$s) is not available either. The user cannot log in while two-factor is required. Run "wp two-factor backup-codes generate %3$d" to create new recovery codes, or "wp two-factor disable %3$d".', 'two-factor' ),
+				$stored ? implode( ', ', $stored ) : __( 'none', 'two-factor' ),
+				$fallback,
+				$user->ID
+			);
+		}
 
 		return sprintf(
 			/* translators: 1: comma-separated provider class names, 2: fallback provider class name, 3: user ID */
