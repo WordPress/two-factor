@@ -110,7 +110,21 @@ Here is a list of action and filter hooks provided by the plugin:
 - `two_factor_after_authentication_input` action which receives the provider object and fires after the input shown on the authentication input form (if form contains no input, action fires immediately after `two_factor_after_authentication_prompt`).
 - `two_factor_login_backup_links` filters the backup links displayed on the two-factor login form.
 - `two_factor_login_nonce_failed` action which fires when a login nonce fails verification. Provides the ID of the user the nonce was presented for as the first argument, and the reason as the second: `no_nonce_stored`, `expired`, or `mismatch`.
-- `two_factor_revalidate_time` filter overrides the grace window during which a session that recently passed two-factor verification may view or edit two-factor settings. Defaults to 10 minutes for displaying settings and double that (20 minutes) for saving them. Accepts the time in seconds as the first argument, the user ID as the second, and the context (`display` or `save`) as the third. Return a falsey value (false or 0) to never require revalidation.
+- `two_factor_revalidate_time` filter overrides the grace window during which a session that recently passed two-factor verification may view or edit two-factor settings. Defaults to 10 minutes for displaying settings and double that (20 minutes) for saving them. Accepts the time in seconds as the first argument, the user ID as the second, and the context (`display`, `save`, or `revalidate`) as the third. Return a falsey value (false or 0) to never require revalidation.
+- `two_factor_revalidate_session` action requires the current user to have passed two-factor verification within a time window, and sends them to the revalidation screen when they have not. First argument is the window in seconds (default 300, empty or invalid values use the default), the second is the URL to return to after revalidation (defaults to the current request URI). Call it on a page load, such as `admin_init`, and note that it ends the request when revalidation is needed, so it does not work inside REST API or AJAX responses. Example: require a fresh check before letting an author open the post editor.
+
+```
+add_action(
+	'admin_init',
+	function () {
+		$screen = get_current_screen();
+
+		if ( $screen && 'post' === $screen->base ) {
+			do_action( 'two_factor_revalidate_session', 5 * MINUTE_IN_SECONDS );
+		}
+	}
+);
+```
 - `two_factor_log_login_nonce_failures` filter overrides whether a failed login nonce verification is written to the PHP error log. Defaults to true for `expired` and `mismatch`, and false for `no_nonce_stored`, which any unauthenticated request can reach. Provides the user ID as the second argument and the reason as the third.
 
 == WP-CLI Commands ==
