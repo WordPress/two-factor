@@ -391,6 +391,17 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		?>
 		<?php if ( $has_valid_token ) : ?>
 		<p class="two-factor-prompt"><?php esc_html_e( 'A verification code has been sent to the email address associated with your account.', 'two-factor' ); ?></p>
+		<?php elseif ( $is_rate_limited ) : ?>
+		<p class="two-factor-prompt">
+			<?php
+			$wait_until = (int) get_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ) + Two_Factor_Core::get_user_time_delay( $user );
+			printf(
+				/* translators: %s: human-readable time until a code can be sent, e.g. "2 minutes". */
+				esc_html__( 'No code was sent, because there were too many incorrect codes. Please wait %s, then click Resend Code.', 'two-factor' ),
+				esc_html( human_time_diff( $wait_until ) )
+			);
+			?>
+		</p>
 		<?php endif; ?>
 		<?php
 		/** This action is documented in providers/class-two-factor-backup-codes.php */
@@ -405,9 +416,9 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		do_action( 'two_factor_after_authentication_input', $this );
 		?>
 		<?php wp_enqueue_script( 'two-factor-login' ); ?>
-		<?php submit_button( __( 'Verify', 'two-factor' ), 'primary', 'submit', true, $is_rate_limited ? 'disabled="disabled"' : '' ); ?>
+		<?php submit_button( __( 'Verify', 'two-factor' ) ); ?>
 		<p class="two-factor-email-resend">
-			<input type="submit" class="button" name="<?php echo esc_attr( self::INPUT_NAME_RESEND_CODE ); ?>" value="<?php esc_attr_e( 'Resend Code', 'two-factor' ); ?>" <?php disabled( $is_rate_limited ); ?>>
+			<input type="submit" class="button" name="<?php echo esc_attr( self::INPUT_NAME_RESEND_CODE ); ?>" value="<?php esc_attr_e( 'Resend Code', 'two-factor' ); ?>">
 		</p>
 		<?php
 	}

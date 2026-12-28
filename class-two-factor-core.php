@@ -2222,7 +2222,7 @@ class Two_Factor_Core {
 				'two_factor_too_fast',
 				sprintf(
 					/* translators: %s: human-readable time until another attempt is allowed, e.g. "2 minutes". */
-					__( 'Too many incorrect verification codes. Please wait %s and reload this page to try again.', 'two-factor' ),
+					__( 'Too many incorrect verification codes. Please wait %s and try again.', 'two-factor' ),
 					human_time_diff( $last_login + $time_delay )
 				)
 			);
