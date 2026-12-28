@@ -4759,6 +4759,56 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the eraser ignores key lists that are not arrays.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_ignores_non_array_key_lists() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+
+			/**
+			 * A broken override of the erasable keys.
+			 */
+			public static function privacy_eraser_user_meta_keys() {
+				return null;
+			}
+
+			/**
+			 * A broken override of the stored keys.
+			 */
+			public static function uninstall_user_meta_keys() {
+				return false;
+			}
+		};
+		$add_provider = static function ( $providers ) {
+			$providers['Two_Factor_Broken'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Broken', $map_class );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::USER_META_NONCE_KEY, 'nonce' );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Broken', $map_class );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertFalse( metadata_exists( 'user', $user->ID, Two_Factor_Core::USER_META_NONCE_KEY ) );
+	}
+
+	/**
 	 * Verify format_privacy_timestamp() handles empty and set timestamps.
 	 *
 	 * @covers Two_Factor_Core::format_privacy_timestamp

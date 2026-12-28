@@ -3444,8 +3444,8 @@ class Two_Factor_Core {
 	 * are kept, because the erasure tool does not delete the user account and
 	 * removing the credentials would leave it protected by a password only.
 	 * The login protection records are kept too. They drive the brute force
-	 * backoff and the forced password reset, and are cleared by a successful
-	 * Two Factor login or a new password.
+	 * backoff and the forced password reset. A successful Two Factor login clears
+	 * the backoff records, and a password reset clears the reset flag.
 	 *
 	 * @since 0.18.0
 	 *
@@ -3481,6 +3481,10 @@ class Two_Factor_Core {
 			// A third-party provider may not extend Two_Factor_Provider.
 			$eraser_keys = method_exists( $provider, 'privacy_eraser_user_meta_keys' ) ? $provider::privacy_eraser_user_meta_keys() : array();
 			$stored_keys = method_exists( $provider, 'uninstall_user_meta_keys' ) ? $provider::uninstall_user_meta_keys() : array();
+
+			// A third-party override can return a non-array, which array_merge() rejects.
+			$eraser_keys = is_array( $eraser_keys ) ? $eraser_keys : array();
+			$stored_keys = is_array( $stored_keys ) ? $stored_keys : array();
 
 			$meta_keys = array_merge( $meta_keys, $eraser_keys );
 
@@ -3572,7 +3576,7 @@ class Two_Factor_Core {
 	}
 
 	/**
-	 * Formats a timestamp for the export and erasure reports.
+	 * Formats a timestamp for the export report.
 	 *
 	 * @since 0.18.0
 	 *
