@@ -109,6 +109,55 @@ abstract class Two_Factor_Provider {
 	}
 
 	/**
+	 * Prints the class and data attributes of a code field that password managers should not fill.
+	 *
+	 * Use it for code fields that must not get the authenticator app code a password manager holds.
+	 * Call it last in the tag, so that a filter cannot override an attribute already printed.
+	 *
+	 * @since 0.18.0
+	 */
+	protected function print_authcode_class_and_ignore_attributes() {
+		/**
+		 * Filters the attributes that ask password managers to ignore a code field.
+		 *
+		 * Only `data-*` attributes and `class` are printed. The `class` value is added
+		 * to the classes of the field. Unset an attribute, or set it to false, to leave it out.
+		 *
+		 * @since 0.18.0
+		 *
+		 * @param array<string, string> $attributes   Attribute values keyed by attribute name.
+		 * @param string                $provider_key The current two-factor provider key.
+		 */
+		$attributes = (array) apply_filters(
+			'two_factor_password_manager_ignore_attributes',
+			array(
+				'class'                  => 'keeper-ignore', // Keeper only reads a class.
+				'data-1p-ignore'         => '', // 1Password.
+				'data-bwignore'          => '', // Bitwarden, only with a setting its public releases hide.
+				'data-form-type'         => 'other', // Dashlane.
+				'data-lpignore'          => 'true', // LastPass.
+				'data-protonpass-ignore' => 'true', // Proton Pass.
+				'data-spignore'          => 'true', // Sticky Password.
+			),
+			$this->get_key()
+		);
+
+		$css_class = 'input authcode';
+
+		if ( isset( $attributes['class'] ) && is_string( $attributes['class'] ) ) {
+			$css_class = trim( $css_class . ' ' . $attributes['class'] );
+		}
+
+		printf( 'class="%s"', esc_attr( $css_class ) );
+
+		foreach ( $attributes as $name => $value ) {
+			if ( is_scalar( $value ) && false !== $value && preg_match( '/^data-[a-z0-9-]+$/', $name ) ) {
+				printf( ' %s="%s"', esc_attr( $name ), esc_attr( $value ) );
+			}
+		}
+	}
+
+	/**
 	 * Prints the form that prompts the user to authenticate.
 	 *
 	 * @since 0.1-dev
