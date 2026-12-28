@@ -134,6 +134,7 @@ class Two_Factor_Core {
 		add_filter( 'manage_users_custom_column', array( __CLASS__, 'manage_users_custom_column' ), 10, 3 );
 		add_filter( 'views_users', array( __CLASS__, 'filter_users_views' ) );
 		add_filter( 'users_list_table_query_args', array( __CLASS__, 'filter_users_list_query_args' ) );
+		add_action( 'restrict_manage_users', array( __CLASS__, 'render_users_view_field' ) );
 
 		// 1. Prevent WP core from sending login cookies after username/password authentication (priority 30).
 		add_filter( 'authenticate', array( __CLASS__, 'filter_authenticate' ), 31 );
@@ -2682,10 +2683,39 @@ class Two_Factor_Core {
 		$current = self::get_current_two_factor_view();
 
 		if ( $current ) {
-			$args['meta_query'] = self::get_two_factor_status_meta_query( $current ); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Only when an admin selects the view.
+			$meta_query = self::get_two_factor_status_meta_query( $current );
+
+			// Keep the conditions other plugins have added.
+			if ( ! empty( $args['meta_query'] ) ) {
+				$meta_query = array(
+					'relation' => 'AND',
+					$args['meta_query'],
+					$meta_query,
+				);
+			}
+
+			$args['meta_query'] = $meta_query; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Only when an admin selects the view.
 		}
 
 		return $args;
+	}
+
+	/**
+	 * Keep the selected Two-Factor view when searching on the Users screen.
+	 *
+	 * Core does the same for the role views with a hidden `role` field.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string $which Position of the table navigation, either 'top' or 'bottom'.
+	 * @return void
+	 */
+	public static function render_users_view_field( $which ) {
+		$current = self::get_current_two_factor_view();
+
+		if ( $current && 'top' === $which ) {
+			printf( '<input type="hidden" name="two_factor" value="%s" />', esc_attr( $current ) );
+		}
 	}
 
 	/**

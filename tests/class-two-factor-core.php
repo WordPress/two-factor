@@ -4341,6 +4341,63 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify a Two-Factor view keeps the meta query set by another plugin.
+	 *
+	 * @covers Two_Factor_Core::filter_users_list_query_args
+	 */
+	public function test_users_views_keep_existing_meta_query() {
+		$match    = self::factory()->user->create( array( 'user_login' => 'view-match' ) );
+		$other    = self::factory()->user->create( array( 'user_login' => 'view-other' ) );
+		$with_2fa = self::factory()->user->create( array( 'user_login' => 'view-with-2fa' ) );
+
+		update_user_meta( $match, 'department', 'sales' );
+		update_user_meta( $with_2fa, 'department', 'sales' );
+		update_user_meta( $with_2fa, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email' ) );
+
+		$_GET['two_factor'] = 'disabled';
+
+		$query = new WP_User_Query(
+			Two_Factor_Core::filter_users_list_query_args(
+				array(
+					'include'    => array( $match, $other, $with_2fa ),
+					'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Small test query.
+						array(
+							'key'   => 'department',
+							'value' => 'sales',
+						),
+					),
+				)
+			)
+		);
+
+		unset( $_GET['two_factor'] );
+
+		$this->assertSame( array( 'view-match' ), wp_list_pluck( $query->get_results(), 'user_login' ) );
+	}
+
+	/**
+	 * Verify the selected view is added to the search form once, and only when a view is selected.
+	 *
+	 * @covers Two_Factor_Core::render_users_view_field
+	 */
+	public function test_render_users_view_field() {
+		$_GET['two_factor'] = 'disabled';
+
+		$top    = get_echo( array( 'Two_Factor_Core', 'render_users_view_field' ), array( 'top' ) );
+		$bottom = get_echo( array( 'Two_Factor_Core', 'render_users_view_field' ), array( 'bottom' ) );
+
+		$_GET['two_factor'] = 'something-else';
+
+		$unknown = get_echo( array( 'Two_Factor_Core', 'render_users_view_field' ), array( 'top' ) );
+
+		unset( $_GET['two_factor'] );
+
+		$this->assertSame( '<input type="hidden" name="two_factor" value="disabled" />', $top );
+		$this->assertSame( '', $bottom );
+		$this->assertSame( '', $unknown );
+	}
+
+	/**
 	 * Verify the Two-Factor views are added and the selected one is marked as current.
 	 *
 	 * @covers Two_Factor_Core::filter_users_views
