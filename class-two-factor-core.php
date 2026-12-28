@@ -2771,7 +2771,8 @@ class Two_Factor_Core {
 			foreach ( (array) get_option( 'two_factor_enforced_roles', array() ) as $role ) {
 				$meta_query[] = array(
 					'key'     => $wpdb->get_blog_prefix() . 'capabilities',
-					'value'   => '"' . $role . '"',
+					// An empty value matches every user.
+					'value'   => 'two_factor_all_users' === $role ? '' : '"' . $role . '"',
 					'compare' => $is_enabled ? 'LIKE' : 'NOT LIKE',
 				);
 			}

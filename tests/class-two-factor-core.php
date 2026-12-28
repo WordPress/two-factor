@@ -4337,6 +4337,11 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		update_option( 'two_factor_enforced_roles', array( 'editor' ) );
 		$this->assertSame( array( 'view-c-email', 'view-d-editor' ), $this->get_users_in_two_factor_view( 'enabled', $users ) );
 		$this->assertSame( array( 'view-a-never', 'view-b-emptied' ), $this->get_users_in_two_factor_view( 'disabled', $users ) );
+
+		// Enforcing Two-Factor for all users leaves nobody in the disabled view.
+		update_option( 'two_factor_enforced_roles', array( 'two_factor_all_users' ) );
+		$this->assertCount( 4, $this->get_users_in_two_factor_view( 'enabled', $users ) );
+		$this->assertSame( array(), $this->get_users_in_two_factor_view( 'disabled', $users ) );
 		delete_option( 'two_factor_enforced_roles' );
 	}
 
