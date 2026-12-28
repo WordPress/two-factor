@@ -286,11 +286,21 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 				return new WP_Error( 'db_error', __( 'Unable to enable TOTP provider for this user.', 'two-factor' ), array( 'status' => 500 ) );
 			}
 
+			// Setting up two-factor for the first time ends the user's other sessions, like saving the profile does.
+			if ( ! $was_using_two_factor ) {
+				// Without a session token, e.g. with an application password, there is no current session to keep.
+				if ( get_current_user_id() === $user->ID && wp_get_session_token() ) {
+					wp_destroy_other_sessions();
+				} else {
+					WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
+				}
+			}
+
 			Two_Factor_Core::notify_user_two_factor_settings_changed(
 				$user,
 				Two_Factor_Core::get_enabled_providers_for_user( $user_id ),
 				$enabled_providers_before,
-				false
+				! $was_using_two_factor
 			);
 		}
 
