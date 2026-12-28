@@ -23,6 +23,13 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 	private $old_pagenow;
 
 	/**
+	 * Role added by a test, removed again in tear_down().
+	 *
+	 * @var string|null
+	 */
+	private $added_role;
+
+	/**
 	 * Set up a test case.
 	 *
 	 * @see WP_UnitTestCase_Base::set_up()
@@ -43,6 +50,11 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 	public function tear_down() {
 		delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
 		$this->clear_settings_request();
+
+		if ( null !== $this->added_role ) {
+			remove_role( $this->added_role );
+			$this->added_role = null;
+		}
 
 		if ( null !== $this->old_pagenow ) {
 			$GLOBALS['pagenow'] = $this->old_pagenow;
@@ -263,6 +275,66 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 			array( 'Two_Factor_Email', 'Two_Factor_Totp' ),
 			get_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY )
 		);
+	}
+
+	/**
+	 * Role slugs with capitals, spaces or dots are saved unchanged, shown as checked and enforced.
+	 *
+	 * @covers Two_Factor_Settings::render_settings_page
+	 * @covers ::two_factor_user_has_enforced_role
+	 *
+	 * @dataProvider provider_role_slugs
+	 *
+	 * @param string $role Role slug.
+	 */
+	public function test_render_settings_page_enforces_any_role_slug( $role ) {
+		$this->added_role = $role;
+		add_role( $role, 'Custom Role', array( 'read' => true ) ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.custom_role_add_role -- Test only.
+		$user_id = self::factory()->user->create( array( 'role' => $role ) );
+		$this->become_settings_admin();
+
+		$_POST['two_factor_settings_submit'] = '1';
+		$this->set_valid_settings_nonce();
+		$_POST['two_factor_enabled_providers'] = array( 'Two_Factor_Email' );
+		$_POST['two_factor_enforced_roles']    = wp_slash( array( $role ) );
+
+		$output = $this->render_settings_page();
+
+		$this->assertSame( array( $role ), get_option( 'two_factor_enforced_roles' ) );
+		$this->assertTrue( two_factor_user_has_enforced_role( $user_id ) );
+		$this->assertSame( 1, preg_match( '/value="' . preg_quote( esc_attr( $role ), '/' ) . '"[^>]*\bchecked\b/', $output ) );
+	}
+
+	/**
+	 * Data provider for test_render_settings_page_enforces_any_role_slug.
+	 *
+	 * @return array[]
+	 */
+	public function provider_role_slugs() {
+		return array(
+			'lowercase' => array( 'shop_manager' ),
+			'space'     => array( 'Shop Manager' ),
+			'dot'       => array( 'Editor.Plus' ),
+			'quote'     => array( "Editor's Helper" ),
+			'number'    => array( '123' ),
+		);
+	}
+
+	/**
+	 * Only roles that exist are saved.
+	 *
+	 * @covers Two_Factor_Settings::render_settings_page
+	 */
+	public function test_render_settings_page_ignores_unknown_roles() {
+		$this->become_settings_admin();
+
+		$_POST['two_factor_settings_submit'] = '1';
+		$this->set_valid_settings_nonce();
+		$_POST['two_factor_enforced_roles'] = array( 'editor', 'editor', 'unknown-role', array( 'author' ) );
+
+		$this->render_settings_page();
+
+		$this->assertSame( array( 'editor' ), get_option( 'two_factor_enforced_roles' ) );
 	}
 
 	/**

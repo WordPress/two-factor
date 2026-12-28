@@ -178,9 +178,9 @@ As an administrator, go to **Users → All Users** in the WordPress admin, click
 
 = Can I require 2FA for all users or specific roles? =
 
-Yes. Go to **Settings → Two-Factor**, tick the roles under **Two-Factor Enforcement**, and click **Save Settings**. To cover every user, including roles added later, tick **All users, including roles added later**. Users in those roles who haven't set up a two-factor method are asked for a code sent to their email address when they log in. New users in those roles get the Email method when their account is created. Users who already use another method, such as an authenticator app, keep it.
+Yes. Go to **Settings → Two-Factor**, tick the roles under **Two-Factor Enforcement**, and click **Save Settings**. To cover every user, including roles added later, tick **All users, including roles added later**. Users in those roles who haven't set up a two-factor method are asked for a code sent to their email address when they log in. Users who already use another method, such as an authenticator app, keep it.
 
-Enforcement relies on the Email method, so **Email** must stay ticked under **Enabled Providers**. The settings page shows a warning if it isn't. Make sure your site can send email before you turn enforcement on, or users in those roles, including administrators, won't be able to log in. Turning enforcement off later doesn't remove the Email method from users who got it at registration.
+Enforcement relies on the Email method, so **Email** must stay ticked under **Enabled Providers**. The settings page shows a warning if it isn't. Make sure your site can send email before you turn enforcement on, or users in those roles, including administrators, won't be able to log in.
 
 On Multisite, enforcement is set per site. The **Super Admin (network)** option covers network super admins who have no role on that site.
 
