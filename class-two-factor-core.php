@@ -87,6 +87,30 @@ class Two_Factor_Core {
 	const REST_NAMESPACE = 'two-factor/1.0';
 
 	/**
+	 * Maximum number of login form fields carried through to the two-factor form.
+	 *
+	 * @since 0.18.0
+	 */
+	const MAX_PRESERVED_POST_FIELDS = 100;
+
+	/**
+	 * Maximum nesting depth of login form fields carried through to the two-factor form.
+	 *
+	 * @since 0.18.0
+	 */
+	const MAX_PRESERVED_POST_FIELD_DEPTH = 3;
+
+	/**
+	 * Maximum length of a login form field value, in bytes.
+	 *
+	 * Values longer than this are left out rather than shortened. A login form field of that size
+	 * is far more likely to be an attack than state that a plugin needs after the two-factor step.
+	 *
+	 * @since 0.18.0
+	 */
+	const MAX_PRESERVED_POST_FIELD_LENGTH = 1000;
+
+	/**
 	 * Keep track of all the password-based authentication sessions that
 	 * need to invalidated before the second factor authentication.
 	 *
@@ -1294,6 +1318,7 @@ class Two_Factor_Core {
 					<input type="hidden" name="redirect_to" value="<?php echo esc_attr( $redirect_to ); ?>">
 				<?php } ?>
 				<input type="hidden" name="rememberme"    id="rememberme"    value="<?php echo esc_attr( (string) $rememberme ); ?>">
+				<?php self::print_custom_post_fields(); ?>
 
 				<?php $provider->authentication_page( $user ); ?>
 		</form>
@@ -1982,7 +2007,21 @@ class Two_Factor_Core {
 			return;
 		}
 
+		// Fall back to the 'redirect' field carried through from the original
+		// login form (e.g. WooCommerce) when 'redirect_to' is empty. This runs
+		// before get_login_redirect_fallback() so the login_redirect filter
+		// inside it can still override, while the capability-based default
+		// (admin/profile) no longer masks a carried-through redirect.
+		if ( empty( $redirect_to ) ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified in verify_login_nonce() before any use; host validated by wp_safe_redirect() below.
+			$posted_redirect = ( isset( $_POST['redirect'] ) && is_scalar( $_POST['redirect'] ) ) ? esc_url_raw( wp_unslash( (string) $_POST['redirect'] ) ) : '';
+			if ( '' !== $posted_redirect ) {
+				$redirect_to = $posted_redirect;
+			}
+		}
+
 		$redirect_to = self::get_login_redirect_fallback( $redirect_to, $user );
+
 		wp_safe_redirect( $redirect_to );
 		exit;
 	}
@@ -3234,5 +3273,162 @@ class Two_Factor_Core {
 			'Two Factor',
 			wp_kses_post( wpautop( $content, false ) )
 		);
+	}
+
+	/**
+	 * Output hidden inputs for login form fields that this plugin does not handle itself.
+	 *
+	 * Plugins can add their own fields to the login form, such as a CAPTCHA response or a
+	 * "remember which account" choice. Without these inputs the values would be lost when the
+	 * password form is replaced by the two-factor form.
+	 *
+	 * Fields used by WordPress or this plugin, fields that are likely to hold a password, and
+	 * every field whose name starts with `two-factor`, `two_factor`, `_two-factor` or
+	 * `_two_factor` are left out. The latter covers the verification code inputs, which would
+	 * otherwise be echoed back after a failed attempt. Use the
+	 * {@see 'two_factor_preserved_post_fields'} filter to change the fields that are carried.
+	 *
+	 * @since 0.18.0
+	 */
+	private static function print_custom_post_fields() {
+		/**
+		 * Filters the login form fields carried through to the two-factor form.
+		 *
+		 * The array is keyed by input name, with nested fields written in PHP array syntax,
+		 * for example `my_plugin[setting]`. Values are unslashed but not sanitized. Return an
+		 * empty array to carry no fields through.
+		 *
+		 * @since 0.18.0
+		 *
+		 * @param array $fields Input names and the values to carry through.
+		 */
+		$fields = apply_filters( 'two_factor_preserved_post_fields', self::get_preserved_post_fields() );
+
+		foreach ( (array) $fields as $name => $value ) {
+			printf(
+				'<input type="hidden" name="%s" value="%s" />' . "\n",
+				esc_attr( (string) $name ),
+				esc_attr( (string) $value )
+			);
+		}
+	}
+
+	/**
+	 * Collect the login form fields to carry through to the two-factor form.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return array Input names and their values.
+	 */
+	private static function get_preserved_post_fields() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Values are only echoed back in hidden inputs, and no action is taken on them.
+		$post = wp_unslash( $_POST );
+
+		if ( ! is_array( $post ) || ! $post ) {
+			return array();
+		}
+
+		$fields = array();
+		self::collect_preserved_post_fields( $post, '', $fields, 0 );
+
+		return $fields;
+	}
+
+	/**
+	 * Recursively collect login form fields, skipping ignored names and oversized values.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array  $data   Values to collect.
+	 * @param string $prefix Input name prefix for nested fields.
+	 * @param array  $fields Collected fields, keyed by input name.
+	 * @param int    $depth  Current nesting depth.
+	 */
+	private static function collect_preserved_post_fields( $data, $prefix, &$fields, $depth ) {
+		if ( $depth > self::MAX_PRESERVED_POST_FIELD_DEPTH ) {
+			return;
+		}
+
+		foreach ( $data as $key => $value ) {
+			if ( count( $fields ) >= self::MAX_PRESERVED_POST_FIELDS ) {
+				return;
+			}
+
+			$key = (string) $key;
+
+			if ( self::is_ignored_post_field( $key ) ) {
+				continue;
+			}
+
+			$name = '' === $prefix ? $key : $prefix . '[' . $key . ']';
+
+			if ( is_array( $value ) ) {
+				self::collect_preserved_post_fields( $value, $name, $fields, $depth + 1 );
+				continue;
+			}
+
+			if ( ! is_scalar( $value ) ) {
+				continue;
+			}
+
+			$value = (string) $value;
+
+			if ( strlen( $value ) > self::MAX_PRESERVED_POST_FIELD_LENGTH ) {
+				continue;
+			}
+
+			$fields[ $name ] = $value;
+		}
+	}
+
+	/**
+	 * Determine whether a submitted login form field must not be carried through.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string $key Field name.
+	 * @return bool
+	 */
+	private static function is_ignored_post_field( $key ) {
+		$ignored = array(
+			// WordPress login and nonce fields.
+			'log',
+			'pwd',
+			'wp-submit',
+			'submit',
+			'redirect_to',
+			'rememberme',
+			'interim-login',
+			'testcookie',
+			'_wpnonce',
+			'_wp_http_referer',
+			// Credential-like fields used by other login plugins.
+			'password',
+			'passwd',
+			'user_pass',
+			'user_login',
+			'username',
+			// Fields posted by this plugin and its providers, including the email code.
+			'provider',
+			'wp-auth-id',
+			'wp-auth-nonce',
+			'action',
+			'authcode',
+		);
+
+		if ( in_array( $key, $ignored, true ) ) {
+			return true;
+		}
+
+		// Verification code inputs and any other field owned by this plugin.
+		$prefixes = array( 'two-factor', 'two_factor', '_two-factor', '_two_factor' );
+
+		foreach ( $prefixes as $prefix ) {
+			if ( 0 === strpos( $key, $prefix ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }
