@@ -112,7 +112,7 @@ abstract class Two_Factor_Provider {
 	 * Prints the class and data attributes of a code field that password managers should not fill.
 	 *
 	 * Use it for code fields that must not get the authenticator app code a password manager holds.
-	 * Call it after the other data attributes of the field, so that a filter cannot override them.
+	 * Call it last in the tag, so that a filter cannot override an attribute already printed.
 	 *
 	 * @since 0.18.0
 	 */
@@ -133,7 +133,7 @@ abstract class Two_Factor_Provider {
 			array(
 				'class'                  => 'keeper-ignore', // Keeper only reads a class.
 				'data-1p-ignore'         => '', // 1Password.
-				'data-bwignore'          => '', // Bitwarden, when the user allows it.
+				'data-bwignore'          => '', // Bitwarden, only with a setting its public releases hide.
 				'data-form-type'         => 'other', // Dashlane.
 				'data-lpignore'          => 'true', // LastPass.
 				'data-protonpass-ignore' => 'true', // Proton Pass.
