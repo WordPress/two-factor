@@ -3049,9 +3049,14 @@ class Two_Factor_Core {
 
 			// The form lists only the providers supported for this user. Keep any stored provider it could not
 			// show (for example one switched off site-wide), so saving the profile never drops it.
-			$hidden_providers = array_diff( self::get_stored_provider_keys_for_user( $user ), array_keys( $providers ) );
+			$stored_providers = self::get_stored_provider_keys_for_user( $user );
+			$hidden_providers = array_diff( $stored_providers, array_keys( $providers ) );
 
-			update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, array_values( array_merge( array_keys( $enabled_providers ), $hidden_providers ) ) );
+			// Providers a filter adds at runtime, such as Email for enforced roles, are ticked in the form but not chosen by the user.
+			$runtime_providers = array_diff( $existing_providers, $stored_providers );
+			$chosen_providers  = array_diff( array_keys( $enabled_providers ), $runtime_providers );
+
+			update_user_meta( $user_id, self::ENABLED_PROVIDERS_USER_META_KEY, array_values( array_merge( $chosen_providers, $hidden_providers ) ) );
 
 			// Primary provider must be enabled.
 			$new_provider = isset( $_POST[ self::PROVIDER_USER_META_KEY ] ) ? sanitize_text_field( wp_unslash( $_POST[ self::PROVIDER_USER_META_KEY ] ) ) : '';
