@@ -90,19 +90,28 @@ For more history, see [this post](https://georgestephanis.wordpress.com/2013/08/
 Here is a list of action and filter hooks provided by the plugin:
 
 - `two_factor_providers` filter overrides the available two-factor providers such as email and time-based one-time passwords. Array values are PHP classnames of the two-factor providers.
+- `two_factor_provider_classname_{$provider_key}` filter overrides the PHP classname used for a provider, for example `two_factor_provider_classname_Two_Factor_Email`. First argument is the classname, the second is the path of the provider file.
 - `two_factor_providers_for_user` filter overrides the available two-factor providers for a specific user. Array values are instances of provider classes and the user object `WP_User` is available as the second argument.
 - `two_factor_enabled_providers_for_user` filter overrides the list of two-factor providers enabled for a user. First argument is an array of enabled provider classnames as values, the second argument is the user ID.
+- `two_factor_primary_provider_for_user` filter overrides the provider a user is asked for first when logging in. First argument is the provider classname, the second is the user ID.
+- `two_factor_recommended_providers` filter overrides the providers marked as recommended on the profile page. First argument is an array of provider classnames (defaults to `Two_Factor_Totp` and `Two_Factor_Backup_Codes`), the second is the `WP_User` object.
 - `two_factor_is_required_for_user` filter controls whether two-factor authentication is required for a user. Return `false` to bypass the two-factor flow (e.g. for trusted IP addresses). First argument is a boolean (whether the user has a primary provider configured), the second argument is the `WP_User` object.
 - `two_factor_fallback_provider_for_user` filter overrides the provider forced on when none of a user's stored two-factor providers are still registered (e.g. after a provider plugin is deactivated). Defaults to `Two_Factor_Email`. First argument is the provider classname, the second is the user ID, the third is the array of provider classnames that were stored for the user but are no longer registered. The returned provider must be registered and available to the user (`is_available_for_user()`), or the user is shown an error instead of being let through with a fallback.
 - `two_factor_user_authenticated` action which receives the logged in `WP_User` object as the first argument for determining the logged in user right after the authentication workflow.
+- `two_factor_user_revalidated` action which fires after a logged in user has confirmed their two-factor method again. Provides the `WP_User` object as the first argument and the provider object as the second.
 - `two_factor_user_api_login_enable` filter restricts authentication for REST API and XML-RPC to application passwords only. Provides the user ID as the second argument.
 - `two_factor_email_token_ttl` filter overrides the time interval in seconds that an email token is considered after generation. Accepts the time in seconds as the first argument and the ID of the `WP_User` object being authenticated.
 - `two_factor_email_token_length` filter overrides the default 8 character count for email tokens.
 - `two_factor_email_token_subject` filter overrides the subject of messages sent by the email provider. Accepts the subject text as the first argument, the login token as the second argument, and the user ID as the third argument.
 - `two_factor_email_token_message` filter overrides the body of messages sent by the email provider. Accepts the message text as the first argument, the login token as the second argument, and the user ID as the third argument.
+- `two_factor_totp_issuer` filter overrides the issuer (the site name by default) shown in the authenticator app. Do not URL encode the value.
+- `two_factor_totp_title` filter overrides the account label shown in the authenticator app. First argument is the label (defaults to `issuer:username`), the second is the `WP_User` object, and the third is the issuer. Do not URL encode the value.
+- `two_factor_totp_url` filter overrides the full `otpauth://` URL used for the QR code. Provides the `WP_User` object as the second argument.
+- `two_factor_totp_time_step_allowance` filter overrides how many 30-second steps an authenticator app code may be off from the server time, in either direction. Defaults to 4, which is two minutes.
 - `two_factor_backup_code_length` filter overrides the default 8 character count for backup codes. Provides the `WP_User` of the associated user as the second argument.
 - `two_factor_backup_codes_low_threshold` filter overrides the number of remaining backup codes at or below which the user is warned to regenerate them, both by the admin notice and by email. Defaults to 2. Provides the `WP_User` of the associated user as the second argument. Users are always warned once they have no codes left.
 - `two_factor_backup_codes_low_email` filter overrides the email sent when a user uses a backup code and is running low on, or has run out of, backup codes. First argument is an array with `to`, `subject`, `message` and `headers` keys, the second is the `WP_User` object, and the third is the number of codes left. It can't stop the email from being sent; use `two_factor_backup_codes_low_threshold` to change when it is sent.
+- `two_factor_backup_codes_download_title` filter overrides the title at the top of the copied or downloaded backup codes. Provides the `WP_User` object as the second argument.
 - `two_factor_rest_api_can_edit_user` filter overrides whether a user’s Two-Factor settings can be edited via the REST API. First argument is the current `$can_edit` boolean, the second argument is the user ID.
 - `two_factor_auto_submit_authcode` filter overrides whether the authentication form auto-submits once a full code has been entered. First argument is a boolean (defaults to true), the second argument is the provider identifier (classname).
 - `two_factor_before_authentication_prompt` action which receives the provider object and fires prior to the prompt shown on the authentication input form.
@@ -110,19 +119,33 @@ Here is a list of action and filter hooks provided by the plugin:
 - `two_factor_after_authentication_input` action which receives the provider object and fires after the input shown on the authentication input form (if form contains no input, action fires immediately after `two_factor_after_authentication_prompt`).
 - `two_factor_login_backup_links` filters the backup links displayed on the two-factor login form.
 - `two_factor_login_nonce_failed` action which fires when a login nonce fails verification. Provides the ID of the user the nonce was presented for as the first argument, and the reason as the second: `no_nonce_stored`, `expired`, or `mismatch`.
+- `two_factor_rememberme` filter overrides whether the user stays logged in after the browser is closed. First argument is a boolean, `true` if the user ticked "Remember Me".
 - `two_factor_revalidate_time` filter overrides the grace window during which a session that recently passed two-factor verification may view or edit two-factor settings. Defaults to 10 minutes for displaying settings and double that (20 minutes) for saving them. Accepts the time in seconds as the first argument, the user ID as the second, and the context (`display` or `save`) as the third. Return a falsey value (false or 0) to never require revalidation.
 - `two_factor_log_login_nonce_failures` filter overrides whether a failed login nonce verification is written to the PHP error log. Defaults to true for `expired` and `mismatch`, and false for `no_nonce_stored`, which any unauthenticated request can reach. Provides the user ID as the second argument and the reason as the third.
+- `two_factor_rate_limit` filter overrides the minimum number of seconds between two attempts to enter a code. Defaults to 1, and doubles with every failed attempt.
+- `two_factor_max_rate_limit` filter overrides the longest waiting time in seconds after failed attempts. Defaults to 15 minutes.
+- `two_factor_user_rate_limit` filter overrides the resulting waiting time in seconds for a specific user. Provides the `WP_User` object as the second argument.
+- `two_factor_is_user_rate_limited` filter overrides whether a user currently has to wait before the next attempt. First argument is a boolean, the second is the `WP_User` object.
+- `two_factor_failed_attempt_limit` filter overrides the number of failed attempts after which the user's password is reset. Defaults to 30. Setting this to a very large number is strongly discouraged.
+- `two_factor_notify_admin_user_password_reset` filter overrides whether the site administrator gets an email when a user's password was reset after too many failed attempts. Defaults to true.
+- `two_factor_notify_user_settings_changed` filter overrides whether a user gets an email when their two-factor methods change. First argument is a boolean (defaults to true), the second is the `WP_User` object, the third is an array of added provider classnames, and the fourth is an array of removed ones.
+- `two_factor_settings_changed_email` filter overrides that email. First argument is an array with `to`, `subject`, `message` and `headers` keys, followed by the same arguments as `two_factor_notify_user_settings_changed`.
+- `two_factor_user_options_{$provider_key}` action which fires where the options of a provider are shown on the profile page, for example `two_factor_user_options_Two_Factor_Email`. Provides the `WP_User` object as the first argument.
+- `two_factor_user_settings_action` action which fires when a valid two-factor action link on the profile page is opened. Provides the user ID as the first argument and the action name as the second.
+- `show_user_security_settings` action which fires after the table of two-factor methods on the profile page. Provides the `WP_User` object as the first argument and an array of the provider instances available to the user as the second.
 
 == WP-CLI Commands ==
 
-The plugin includes a `wp two-factor` WP-CLI namespace for managing two-factor authentication from the command line. All commands accept a user by ID, login, or email.
+The plugin includes a `wp two-factor` WP-CLI namespace for managing two-factor authentication from the command line. Where a command takes a `<user>`, you can pass an ID, login, or email. A `<provider>` is a classname such as `Two_Factor_Email`.
 
-* `wp two-factor status <user>` — Shows a user's current 2FA status (read-only). Supports `--format=json`.
-* `wp two-factor list-providers` — Lists all registered two-factor providers.
-* `wp two-factor enable <user> <provider>` — Enables a provider for a user. Providers that require a shared secret (like TOTP) can't be enabled this way and will point you to the profile page instead.
-* `wp two-factor disable <user> [<provider>]` — Disables a single provider, or performs a full reset of all 2FA for the user when no provider is given. Both forms prompt for confirmation unless `--yes` is passed.
-* `wp two-factor backup-codes generate <user> [--count=<n>]` — Generates a fresh set of backup codes for a user, replacing any existing ones. Defaults to 10 codes.
+* `wp two-factor status <user> [--format=<format>]` — Shows a user's current 2FA status (read-only). The format can be `table` (default), `json`, `csv`, or `yaml`.
+* `wp two-factor list-providers [--format=<format>]` — Lists all registered two-factor providers. Supports the same formats as `status`.
+* `wp two-factor enable <user> <provider>` — Enables a provider for a user. TOTP requires a shared secret and has to be set up on the profile page instead. To enable backup codes, use `backup-codes generate`.
+* `wp two-factor disable <user> [<provider>] [--yes]` — Disables a single provider, or performs a full reset of all 2FA for the user when no provider is given. Both forms prompt for confirmation unless `--yes` is passed.
+* `wp two-factor backup-codes generate <user> [--count=<n>] [--yes]` — Generates a fresh set of backup codes for a user and enables the backup codes provider. Creates 10 codes by default, up to 100. If the user already has codes, it prompts for confirmation before replacing them unless `--yes` is passed.
 * `wp two-factor unlock <user>` — Clears a user's login rate-limit/throttle without changing their 2FA configuration.
+
+When a command changes which providers are enabled for a user, their sessions are logged out and they are emailed about the change.
 
 Run `wp help two-factor` for the full list, or `wp help two-factor <command>` for options and examples for a specific command.
 
@@ -162,7 +185,7 @@ This protects you if a session is ever taken over without your password — for 
 
 = Can I use this plugin with WebAuthn? =
 
-The plugin previously supported FIDO U2F, which was a predecessor to WebAuthn. There is an open issue to [add WebAuthn support here](https://github.com/WordPress/two-factor/pull/427).
+The plugin previously supported FIDO U2F, which was a predecessor to WebAuthn. There is an open issue to [add WebAuthn support here](https://github.com/WordPress/two-factor/issues/232).
 
 = Is there a recommended way to use passkeys or hardware security keys with Two-Factor? =
 
