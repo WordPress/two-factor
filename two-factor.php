@@ -243,7 +243,7 @@ function two_factor_is_user_enforced( $user_id ) {
  * Enforce Two-Factor for users in roles that require it.
  *
  * Runs after the site-enabled filter (priority 20). If a user belongs to an
- * enforced role but has no providers configured, the Email provider is injected
+ * enforced role but has no provider other than recovery codes, the Email provider is injected
  * so they are prompted to authenticate on their next login.
  *
  * Enforcement only activates when the Email provider is site-enabled. Other
@@ -257,8 +257,8 @@ function two_factor_is_user_enforced( $user_id ) {
  * @return array
  */
 function two_factor_enforce_for_user( $enabled, $user_id ) {
-	// User already has at least one provider — nothing to enforce.
-	if ( ! empty( $enabled ) ) {
+	// Nothing to enforce if the user has a provider. Recovery codes don't count, as they can run out.
+	if ( array_diff( $enabled, array( 'Two_Factor_Backup_Codes' ) ) ) {
 		return $enabled;
 	}
 
@@ -275,51 +275,9 @@ function two_factor_enforce_for_user( $enabled, $user_id ) {
 		return $enabled;
 	}
 
-	return array( 'Two_Factor_Email' );
+	return array_merge( array( 'Two_Factor_Email' ), $enabled );
 }
 add_filter( 'two_factor_enabled_providers_for_user', 'two_factor_enforce_for_user', 20, 2 );
-
-/**
- * Auto-configure email verification for new users in enforced roles.
- *
- * Fires immediately after a new user account is created so that enforced
- * users are required to verify via email on their very first login.
- *
- * @since 0.18.0
- *
- * @param int $user_id The newly registered user ID.
- * @return void
- */
-function two_factor_force_on_user_register( $user_id ) {
-	if ( ! two_factor_user_has_enforced_role( $user_id ) ) {
-		return;
-	}
-
-	$user = get_userdata( $user_id );
-
-	// Do not overwrite a configuration that already exists.
-	$existing = get_user_meta( $user_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true );
-	if ( ! empty( $existing ) ) {
-		return;
-	}
-
-	// Only enrol via Email — same constraint as the runtime enforcement filter.
-	$site_enabled = two_factor_get_enabled_providers_option();
-	if ( null !== $site_enabled && ! in_array( 'Two_Factor_Email', $site_enabled, true ) ) {
-		// Email is disabled site-wide; skip auto-enrolment.
-		return;
-	}
-
-	// Ensure the Email provider is actually registered/supported for this user.
-	$supported_providers = Two_Factor_Core::get_supported_providers_for_user( $user );
-	if ( empty( $supported_providers ) || ! isset( $supported_providers['Two_Factor_Email'] ) ) {
-		// Email provider is not supported for this user; skip auto-enrolment.
-		return;
-	}
-	update_user_meta( $user_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email' ) );
-	update_user_meta( $user_id, Two_Factor_Core::PROVIDER_USER_META_KEY, 'Two_Factor_Email' );
-}
-add_action( 'user_register', 'two_factor_force_on_user_register', 10, 1 );
 
 /**
  * Check if a user action is valid.
