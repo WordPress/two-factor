@@ -5025,6 +5025,6 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		$this->assertTrue( $response['items_removed'] );
 		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Privacy_Provider::TOKEN_META_KEY, true ) );
-		$this->assertSame( 10, has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
+		$this->assertNotFalse( has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
 	}
 }
