@@ -50,5 +50,16 @@
 				}
 			}
 		} );
+
+		// Arriving via the emailed login link prefills the field. Replay
+		// the input event so a complete prefilled code auto-submits,
+		// exactly as if it had just been typed.
+		if (
+			autoSubmitEnabled &&
+			expectedLength &&
+			inputEl.value.replace( /[^0-9]/g, '' ).length === expectedLength
+		) {
+			inputEl.dispatchEvent( new window.Event( 'input', { bubbles: true } ) );
+		}
 	}
 }() );

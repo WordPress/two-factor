@@ -179,6 +179,39 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the emailed message carries a one-click login link re-entering
+	 * the pending challenge when a login nonce is available.
+	 *
+	 * @covers Two_Factor_Email::generate_and_email_token
+	 * @covers Two_Factor_Email::get_login_link
+	 */
+	public function test_generate_and_email_token_includes_login_link() {
+		$user = new WP_User( self::factory()->user->create() );
+
+		$original_request          = $_REQUEST;
+		$_REQUEST['wp-auth-nonce'] = 'pending-login-nonce';
+		$_REQUEST['redirect_to']   = home_url( '/my-account/' );
+
+		try {
+			$this->provider->generate_and_email_token( $user );
+		} finally {
+			$_REQUEST = $original_request;
+		}
+
+		$content = $GLOBALS['phpmailer']->Body;
+
+		$this->assertStringContainsString( 'action=validate_2fa', $content, 'Email should contain the validate_2fa login link.' );
+		$this->assertStringContainsString( 'provider=Two_Factor_Email', $content );
+		$this->assertStringContainsString( 'wp-auth-nonce=pending-login-nonce', $content );
+		$this->assertStringContainsString( 'wp-auth-id=' . $user->ID, $content );
+		$this->assertStringContainsString( 'redirect_to=' . urlencode( home_url( '/my-account/' ) ), $content );
+
+		$this->assertGreaterThan( 0, preg_match( '/verification code below:\R\R(\d+)/', $content, $match ) );
+		$this->assertStringContainsString( 'two-factor-email-code=' . $match[1], $content, 'The link should carry the same code as the plain-text message.' );
+		$this->assertTrue( $this->provider->validate_token( $user->ID, $match[1] ), 'The plain-text code path must keep working.' );
+	}
+
+	/**
 	 * Verify the contents of the authentication page when no user is provided.
 	 *
 	 * @covers Two_Factor_Email::authentication_page
