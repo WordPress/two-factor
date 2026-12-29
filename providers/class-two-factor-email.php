@@ -284,6 +284,8 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		$remote_ip   = $this->get_client_ip();
 		$ttl_minutes = (int) ceil( $this->user_token_ttl( $user->ID ) / MINUTE_IN_SECONDS );
 
+		$switched_locale = switch_to_user_locale( $user->ID );
+
 		$subject = wp_strip_all_tags(
 			sprintf(
 				/* translators: 1: site name, 2: login verification code */
@@ -356,7 +358,13 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		 */
 		$message = apply_filters( 'two_factor_email_token_message', $message, $token, $user->ID );
 
-		return wp_mail( $user->user_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail
+		$sent = wp_mail( $user->user_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**
@@ -513,6 +521,53 @@ class Two_Factor_Email extends Two_Factor_Provider {
 		return array(
 			self::TOKEN_META_KEY,
 			self::TOKEN_META_KEY_TIMESTAMP,
+		);
+	}
+
+	/**
+	 * Return the user meta keys that the personal data eraser should delete.
+	 *
+	 * Both keys hold short-lived data about a pending code.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return array
+	 */
+	public static function privacy_eraser_user_meta_keys() {
+		return array(
+			self::TOKEN_META_KEY,
+			self::TOKEN_META_KEY_TIMESTAMP,
+		);
+	}
+
+	/**
+	 * Return the personal data stored for a user for the exporter.
+	 *
+	 * The hashed token is never included, only when the code was generated.
+	 * The timestamp outlives the token after the code is consumed, so it
+	 * is reported on its own.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user WP_User object of the user.
+	 * @return array
+	 */
+	public function privacy_export_data( $user ) {
+		$timestamp = (int) get_user_meta( $user->ID, self::TOKEN_META_KEY_TIMESTAMP, true );
+
+		if ( ! $timestamp ) {
+			return array();
+		}
+
+		return array(
+			array(
+				'name'  => __( 'Email login code', 'two-factor' ),
+				'value' => sprintf(
+					/* translators: %s: date and time */
+					__( 'A code was generated on %s.', 'two-factor' ),
+					Two_Factor_Core::format_privacy_timestamp( $timestamp )
+				),
+			),
 		);
 	}
 }

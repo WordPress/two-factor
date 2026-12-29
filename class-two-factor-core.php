@@ -110,6 +110,14 @@ class Two_Factor_Core {
 	private static $app_password_auth_user_ids = array();
 
 	/**
+	 * Keep track of the users whose second factor was already authenticated
+	 * as part of the current login, as user ID => provider key.
+	 *
+	 * @var array
+	 */
+	private static $pre_authenticated_providers = array();
+
+	/**
 	 * Set up filters and actions.
 	 *
 	 * @param object $compat A compatibility layer for plugins.
@@ -157,6 +165,11 @@ class Two_Factor_Core {
 		add_action( 'login_enqueue_scripts', array( __CLASS__, 'login_enqueue_scripts' ), 5 );
 		add_action( 'admin_init', array( __CLASS__, 'trigger_user_settings_action' ) );
 		add_action( 'admin_init', array( __CLASS__, 'add_privacy_policy_content' ) );
+
+		// Personal data export and erasure tools.
+		add_filter( 'wp_privacy_personal_data_exporters', array( __CLASS__, 'register_personal_data_exporter' ) );
+		add_filter( 'wp_privacy_personal_data_erasers', array( __CLASS__, 'register_personal_data_eraser' ) );
+
 		add_filter( 'two_factor_providers', array( __CLASS__, 'enable_dummy_method_for_debug' ) );
 
 		// Add Settings link to plugin action links.
@@ -985,6 +998,11 @@ class Two_Factor_Core {
 			return;
 		}
 
+		// The second factor was authenticated together with the first, so there is nothing left to ask for.
+		if ( self::complete_pre_authenticated_login( $user ) ) {
+			return;
+		}
+
 		// Invalidate the current login session to prevent from being re-used.
 		self::destroy_current_session_for_user( $user );
 
@@ -1017,7 +1035,8 @@ class Two_Factor_Core {
 	}
 
 	/**
-	 * Disable WP core login cookies for users that require second factor. Disable
+	 * Disable WP core login cookies for users that require second factor, unless a
+	 * provider has already authenticated them as part of this login. Disable
 	 * authenticated API requests unless explicitly enabled for the user (disabled by default).
 	 *
 	 * @since 0.4.0
@@ -1030,11 +1049,20 @@ class Two_Factor_Core {
 	 */
 	public static function filter_authenticate( $user ) {
 		if ( $user instanceof WP_User && self::is_user_using_two_factor( $user->ID ) ) {
-			/**
-			 * Prevent WP core from sending login cookies during `wp_set_auth_cookie()` and
-			 * let two-factor do it after validating the second factor.
-			 */
-			add_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+			if ( self::has_pre_authenticated_provider( $user ) ) {
+				/*
+				 * The second factor was authenticated together with the first, so WP core's cookies are
+				 * the final ones, and the session they belong to is flagged as a two-factor session.
+				 */
+				remove_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+				add_filter( 'attach_session_information', array( __CLASS__, 'filter_pre_authenticated_session_information' ), 10, 2 );
+			} else {
+				/**
+				 * Prevent WP core from sending login cookies during `wp_set_auth_cookie()` and
+				 * let two-factor do it after validating the second factor.
+				 */
+				add_filter( 'send_auth_cookies', '__return_false', PHP_INT_MAX );
+			}
 
 			// Disable authentication requests for API requests for users with two-factor enabled.
 			if ( self::is_api_request() && ! self::is_user_api_login_enabled( $user->ID ) ) {
@@ -1046,6 +1074,110 @@ class Two_Factor_Core {
 		}
 
 		return $user;
+	}
+
+	/**
+	 * Check whether a two-factor provider has already authenticated the user as part of this login.
+	 *
+	 * The provider is remembered for the rest of the request, for the session and for `wp_login()`.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user The user whose first factor was just authenticated.
+	 * @return bool False if the user still has to pass the two-factor prompt.
+	 */
+	private static function has_pre_authenticated_provider( $user ) {
+		unset( self::$pre_authenticated_providers[ $user->ID ] );
+
+		/**
+		 * Filters the two-factor provider that has already authenticated the user as part of this login.
+		 *
+		 * For plugins that verify one of the user's two-factor methods as part of the login itself,
+		 * such as a passkey presented on the login form. Return the key of that provider to
+		 * complete the login without the two-factor prompt: the auth cookies are sent, the session
+		 * is flagged as a two-factor session, and `two_factor_user_authenticated` fires, the same
+		 * as after the prompt.
+		 *
+		 * Only return a provider that this login has verified for this user. A login that takes more
+		 * than one request has to tie them together itself, in a way that can't be guessed or used
+		 * twice. A provider that is not available for the user is ignored, and the prompt is shown
+		 * as usual.
+		 *
+		 * The filter runs on `authenticate` at priority 31, so the provider has to be verified before
+		 * that, for example in an `authenticate` callback with a lower priority.
+		 *
+		 * @since 0.18.0
+		 *
+		 * @param string|null $provider_key The key of the provider that authenticated the user. Default null.
+		 * @param WP_User     $user         The user whose first factor was just authenticated.
+		 */
+		$provider_key = apply_filters( 'two_factor_pre_authenticated_provider', null, $user );
+		if ( ! is_string( $provider_key ) || '' === $provider_key ) {
+			return false;
+		}
+
+		$available_providers = self::get_available_providers_for_user( $user );
+		if ( is_wp_error( $available_providers ) || ! isset( $available_providers[ $provider_key ] ) ) {
+			return false;
+		}
+
+		self::$pre_authenticated_providers[ $user->ID ] = $provider_key;
+
+		return true;
+	}
+
+	/**
+	 * Flag the session of a user whose second factor was already authenticated as a two-factor session.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array $session Array of extra data to store with the session.
+	 * @param int   $user_id The ID of the user the session belongs to.
+	 * @return array
+	 */
+	public static function filter_pre_authenticated_session_information( $session, $user_id ) {
+		if ( isset( self::$pre_authenticated_providers[ $user_id ] ) ) {
+			$session['two-factor-login']    = time();
+			$session['two-factor-provider'] = self::$pre_authenticated_providers[ $user_id ];
+		}
+
+		return $session;
+	}
+
+	/**
+	 * Complete the login of a user whose second factor was already authenticated.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user The user who logged in.
+	 * @return bool Whether the login was completed. False if the user still has to pass the two-factor prompt.
+	 */
+	private static function complete_pre_authenticated_login( $user ) {
+		if ( ! isset( self::$pre_authenticated_providers[ $user->ID ] ) ) {
+			return false;
+		}
+
+		$provider_key = self::$pre_authenticated_providers[ $user->ID ];
+
+		unset( self::$pre_authenticated_providers[ $user->ID ] );
+		remove_filter( 'attach_session_information', array( __CLASS__, 'filter_pre_authenticated_session_information' ) );
+
+		$available_providers = self::get_available_providers_for_user( $user );
+		if ( is_wp_error( $available_providers ) || ! isset( $available_providers[ $provider_key ] ) ) {
+			return false;
+		}
+
+		/*
+		 * A prompt that is still open for this user stops working, as after a login through the prompt.
+		 * The failed attempts stay: they are shown on the prompt, which this login didn't show, and
+		 * clearing them would give someone who is guessing codes a new set of attempts.
+		 */
+		self::delete_login_nonce( $user->ID );
+
+		/** This action is documented in class-two-factor-core.php */
+		do_action( 'two_factor_user_authenticated', $user, $available_providers[ $provider_key ] );
+
+		return true;
 	}
 
 	/**
@@ -2351,6 +2483,8 @@ class Two_Factor_Core {
 	 * @return bool `true` if the email was sent, `false` if it failed.
 	 */
 	public static function notify_user_password_reset( $user ) {
+		$switched_locale = switch_to_user_locale( $user->ID );
+
 		$user_message = sprintf(
 			/* translators: 1: username, 2: site URL, 3: URL to password best-practices article, 4: URL to reset password */
 			__(
@@ -2368,7 +2502,13 @@ class Two_Factor_Core {
 		);
 		$user_message = str_replace( "\t", '', $user_message );
 
-		return wp_mail( $user->user_email, __( 'Your password was compromised and has been reset', 'two-factor' ), $user_message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+		$sent = wp_mail( $user->user_email, __( 'Your password was compromised and has been reset', 'two-factor' ), $user_message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**
@@ -2382,7 +2522,12 @@ class Two_Factor_Core {
 	 */
 	public static function notify_admin_user_password_reset( $user ) {
 		$admin_email = get_option( 'admin_email' );
-		$subject     = sprintf(
+		$admin_user  = get_user_by( 'email', $admin_email );
+
+		// Same as core does for emails to the site admin.
+		$switched_locale = $admin_user ? switch_to_user_locale( $admin_user->ID ) : switch_to_locale( get_locale() );
+
+		$subject = sprintf(
 			/* translators: %s: username */
 			__( 'Compromised password for %s has been reset', 'two-factor' ),
 			esc_html( $user->user_login )
@@ -2404,7 +2549,13 @@ class Two_Factor_Core {
 		);
 		$message = str_replace( "\t", '', $message );
 
-		return wp_mail( $admin_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the site admin.
+		$sent = wp_mail( $admin_email, $subject, $message ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the site admin.
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**
@@ -3241,6 +3392,359 @@ class Two_Factor_Core {
 		wp_add_privacy_policy_content(
 			'Two Factor',
 			wp_kses_post( wpautop( $content, false ) )
+		);
+	}
+
+	/**
+	 * Registers the personal data exporter.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array $exporters List of personal data exporters.
+	 * @return array
+	 */
+	public static function register_personal_data_exporter( $exporters ) {
+		$exporters['two-factor'] = array(
+			'exporter_friendly_name' => __( 'Two Factor Authentication Data', 'two-factor' ),
+			'callback'               => array( __CLASS__, 'personal_data_exporter' ),
+		);
+
+		return $exporters;
+	}
+
+	/**
+	 * Registers the personal data eraser.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param array $erasers List of personal data erasers.
+	 * @return array
+	 */
+	public static function register_personal_data_eraser( $erasers ) {
+		$erasers['two-factor'] = array(
+			'eraser_friendly_name' => __( 'Two Factor Authentication Data', 'two-factor' ),
+			'callback'             => array( __CLASS__, 'personal_data_eraser' ),
+		);
+
+		return $erasers;
+	}
+
+	/**
+	 * Exports the Two Factor data stored for a user.
+	 *
+	 * Credentials are described, never included. The TOTP secret, the backup
+	 * codes and the email token hash stay out of the export file so that it
+	 * remains safe to share.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string $email_address The email address of the user.
+	 * @param int    $page          The page of data being requested.
+	 * @return array
+	 */
+	public static function personal_data_exporter( $email_address, $page = 1 ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Pagination is not needed, all data fits on one page.
+		$user = get_user_by( 'email', $email_address );
+
+		if ( ! $user ) {
+			return array(
+				'data' => array(),
+				'done' => true,
+			);
+		}
+
+		$providers = self::get_privacy_providers();
+		$data      = array();
+
+		$enabled_providers = get_user_meta( $user->ID, self::ENABLED_PROVIDERS_USER_META_KEY, true );
+		if ( $enabled_providers ) {
+			$enabled_labels = array();
+			foreach ( (array) $enabled_providers as $provider_key ) {
+				$enabled_labels[] = self::get_privacy_provider_label( $provider_key, $providers );
+			}
+
+			$data[] = array(
+				'name'  => __( 'Enabled Two Factor methods', 'two-factor' ),
+				'value' => implode( ', ', $enabled_labels ),
+			);
+		}
+
+		$primary_provider = get_user_meta( $user->ID, self::PROVIDER_USER_META_KEY, true );
+		if ( $primary_provider ) {
+			$data[] = array(
+				'name'  => __( 'Primary Two Factor method', 'two-factor' ),
+				'value' => self::get_privacy_provider_label( $primary_provider, $providers ),
+			);
+		}
+
+		$failed_attempts = (int) get_user_meta( $user->ID, self::USER_FAILED_LOGIN_ATTEMPTS_KEY, true );
+		if ( $failed_attempts ) {
+			$data[] = array(
+				'name'  => __( 'Failed Two Factor login attempts', 'two-factor' ),
+				'value' => (string) $failed_attempts,
+			);
+		}
+
+		$last_failure = get_user_meta( $user->ID, self::USER_RATE_LIMIT_KEY, true );
+		if ( $last_failure ) {
+			$data[] = array(
+				'name'  => __( 'Last failed Two Factor login', 'two-factor' ),
+				'value' => self::format_privacy_timestamp( $last_failure ),
+			);
+		}
+
+		if ( get_user_meta( $user->ID, self::USER_PASSWORD_WAS_RESET_KEY, true ) ) {
+			$data[] = array(
+				'name'  => __( 'Password reset by Two Factor', 'two-factor' ),
+				'value' => __( 'The password was reset after too many failed Two Factor attempts.', 'two-factor' ),
+			);
+		}
+
+		foreach ( $providers as $provider ) {
+			// A third-party provider may not extend Two_Factor_Provider.
+			if ( ! method_exists( $provider, 'privacy_export_data' ) ) {
+				continue;
+			}
+
+			$provider_data = $provider->privacy_export_data( $user );
+
+			// A third-party override can return a non-array, which array_merge() rejects.
+			if ( ! empty( $provider_data ) && is_array( $provider_data ) ) {
+				$data = array_merge( $data, $provider_data );
+			}
+		}
+
+		$export_items = array();
+
+		if ( ! empty( $data ) ) {
+			$export_items[] = array(
+				'group_id'          => 'two-factor',
+				'group_label'       => __( 'Two Factor Authentication', 'two-factor' ),
+				'group_description' => __( 'Two Factor authentication data for the user.', 'two-factor' ),
+				'item_id'           => 'two-factor',
+				'data'              => $data,
+			);
+		}
+
+		// The core exporter skips the Two Factor session details. Using its
+		// group and item IDs merges them into the matching session.
+		$sessions = get_user_meta( $user->ID, 'session_tokens', true );
+		if ( ! is_array( $sessions ) ) {
+			$sessions = array();
+		}
+
+		foreach ( $sessions as $token_key => $session ) {
+			if ( empty( $session['two-factor-login'] ) ) {
+				continue;
+			}
+
+			// Without a provider, Two Factor was enabled during this session, not used to log in.
+			$verified = ! empty( $session['two-factor-provider'] );
+
+			$session_data = array(
+				array(
+					'name'  => $verified ? __( 'Two Factor verified', 'two-factor' ) : __( 'Two Factor enabled', 'two-factor' ),
+					'value' => self::format_privacy_timestamp( $session['two-factor-login'] ),
+				),
+				array(
+					'name'  => __( 'Two Factor method', 'two-factor' ),
+					'value' => $verified
+						? self::get_privacy_provider_label( $session['two-factor-provider'], $providers )
+						: __( 'None, Two Factor was enabled during this session', 'two-factor' ),
+				),
+			);
+
+			$export_items[] = array(
+				'group_id'    => 'session-tokens',
+				'group_label' => __( 'Session Tokens', 'two-factor' ),
+				'item_id'     => "session-tokens-{$user->ID}-{$token_key}",
+				'data'        => $session_data,
+			);
+		}
+
+		return array(
+			'data' => $export_items,
+			'done' => true,
+		);
+	}
+
+	/**
+	 * Get the label of a provider for the personal data export.
+	 *
+	 * Falls back to the provider key for providers that no longer exist.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param mixed                 $provider_key Provider key, as read from user or session meta.
+	 * @param Two_Factor_Provider[] $providers    Provider instances indexed by provider key.
+	 * @return string
+	 */
+	private static function get_privacy_provider_label( $provider_key, $providers ) {
+		// Malformed meta can hold an array, which isset() rejects with a TypeError.
+		if ( ! is_string( $provider_key ) ) {
+			return __( 'Unknown', 'two-factor' );
+		}
+
+		if ( isset( $providers[ $provider_key ] ) ) {
+			return $providers[ $provider_key ]->get_label();
+		}
+
+		return $provider_key;
+	}
+
+	/**
+	 * Erases the Two Factor data stored for a user.
+	 *
+	 * Only the short-lived records are removed. The authentication credentials
+	 * are kept, because the erasure tool does not delete the user account and
+	 * removing the credentials would leave it protected by a password only.
+	 * The login protection records are kept too. They drive the brute force
+	 * backoff and the forced password reset. A successful Two Factor login clears
+	 * the backoff records, and a password reset clears the reset flag.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param string $email_address The email address of the user.
+	 * @param int    $page          The page of data being processed.
+	 * @return array
+	 */
+	public static function personal_data_eraser( $email_address, $page = 1 ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Pagination is not needed, all data fits on one page.
+		$user = get_user_by( 'email', $email_address );
+
+		if ( ! $user ) {
+			return array(
+				'items_removed'  => false,
+				'items_retained' => false,
+				'messages'       => array(),
+				'done'           => true,
+			);
+		}
+
+		$meta_keys = array(
+			self::USER_META_NONCE_KEY,
+		);
+
+		$retained_keys = array(
+			self::PROVIDER_USER_META_KEY,
+			self::ENABLED_PROVIDERS_USER_META_KEY,
+			self::USER_RATE_LIMIT_KEY,
+			self::USER_FAILED_LOGIN_ATTEMPTS_KEY,
+			self::USER_PASSWORD_WAS_RESET_KEY,
+		);
+
+		foreach ( self::get_privacy_providers() as $provider ) {
+			// A third-party provider may not extend Two_Factor_Provider.
+			$eraser_keys = method_exists( $provider, 'privacy_eraser_user_meta_keys' ) ? $provider::privacy_eraser_user_meta_keys() : array();
+			$stored_keys = method_exists( $provider, 'uninstall_user_meta_keys' ) ? $provider::uninstall_user_meta_keys() : array();
+
+			// A third-party override can return a non-array, which array_merge() rejects.
+			$eraser_keys = is_array( $eraser_keys ) ? $eraser_keys : array();
+			$stored_keys = is_array( $stored_keys ) ? $stored_keys : array();
+
+			$meta_keys = array_merge( $meta_keys, $eraser_keys );
+
+			// Credentials the provider keeps are disclosed as retained.
+			$retained_keys = array_merge( $retained_keys, array_diff( $stored_keys, $eraser_keys ) );
+		}
+
+		$items_removed = false;
+		foreach ( array_unique( $meta_keys ) as $meta_key ) {
+			if ( delete_user_meta( $user->ID, $meta_key ) ) {
+				$items_removed = true;
+			}
+		}
+
+		$items_retained = false;
+		foreach ( array_unique( $retained_keys ) as $meta_key ) {
+			if ( get_user_meta( $user->ID, $meta_key, true ) ) {
+				$items_retained = true;
+				break;
+			}
+		}
+
+		// The Two Factor details of active sessions are kept with the sessions.
+		$sessions = get_user_meta( $user->ID, 'session_tokens', true );
+		if ( ! $items_retained && is_array( $sessions ) ) {
+			foreach ( $sessions as $session ) {
+				if ( ! empty( $session['two-factor-login'] ) ) {
+					$items_retained = true;
+					break;
+				}
+			}
+		}
+
+		$messages = array();
+		if ( $items_retained ) {
+			$messages[] = __( 'Two Factor credentials, login protection records and session details were retained because erasing them would weaken the security of an account that still exists. They are removed when the user account is deleted.', 'two-factor' );
+		}
+
+		return array(
+			'items_removed'  => $items_removed,
+			'items_retained' => $items_retained,
+			'messages'       => $messages,
+			'done'           => true,
+		);
+	}
+
+	/**
+	 * Get all registered providers for the personal data exporter and eraser.
+	 *
+	 * Same as get_providers(), but providers that are disabled in the
+	 * site-wide settings, including third-party ones, are not removed from
+	 * the list. Data stored for a user must be exported even while its
+	 * provider is disabled.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @return Two_Factor_Provider[] List of provider instances indexed by provider key.
+	 */
+	private static function get_privacy_providers() {
+		$providers = self::get_default_providers();
+
+		// Read the site-wide setting as never saved, so that its filter keeps
+		// disabled providers, including third-party ones, in the list.
+		add_filter( 'pre_option_' . self::ENABLED_PROVIDERS_OPTION_KEY, '__return_null' );
+
+		/** This filter is documented in the get_providers() method */
+		$additional_providers = apply_filters( 'two_factor_providers', $providers );
+
+		remove_filter( 'pre_option_' . self::ENABLED_PROVIDERS_OPTION_KEY, '__return_null' );
+
+		// Merge them with the default providers so that default providers
+		// removed by other filters are still included.
+		if ( ! empty( $additional_providers ) ) {
+			$providers = array_merge( $providers, $additional_providers );
+		}
+
+		// Map provider keys to classes so that we can instantiate them.
+		$providers = self::get_providers_classes( $providers );
+
+		foreach ( $providers as $provider_key => $provider_class ) {
+			try {
+				$providers[ $provider_key ] = call_user_func( array( $provider_class, 'get_instance' ) );
+			} catch ( Exception $e ) {
+				unset( $providers[ $provider_key ] );
+			}
+		}
+
+		return $providers;
+	}
+
+	/**
+	 * Formats a timestamp for the export report.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param int|string $timestamp Unix timestamp to format.
+	 * @return string Formatted date and time, or an empty string when no timestamp is set.
+	 */
+	public static function format_privacy_timestamp( $timestamp ) {
+		if ( empty( $timestamp ) ) {
+			return '';
+		}
+
+		return wp_date(
+			get_option( 'date_format' ) . ' ' . get_option( 'time_format' ),
+			(int) $timestamp
 		);
 	}
 }
