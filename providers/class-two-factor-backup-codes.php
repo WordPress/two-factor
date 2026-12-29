@@ -269,6 +269,8 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			return false;
 		}
 
+		$switched_locale = switch_to_user_locale( $user->ID );
+
 		if ( 0 === $count ) {
 			/* translators: %s: site name. */
 			$subject = __( '[%s] You are out of recovery codes', 'two-factor' );
@@ -339,7 +341,13 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 		}
 		$email = wp_parse_args( $email, $default_email );
 
-		return wp_mail( $email['to'], $email['subject'], $email['message'], $email['headers'] ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+		$sent = wp_mail( $email['to'], $email['subject'], $email['message'], $email['headers'] ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**

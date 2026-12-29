@@ -3290,6 +3290,47 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Emails are sent in the language of the recipient, and the caller's language is restored.
+	 *
+	 * @covers Two_Factor_Core::notify_user_password_reset
+	 * @covers Two_Factor_Core::notify_admin_user_password_reset
+	 * @covers Two_Factor_Email::generate_and_email_token
+	 * @covers Two_Factor_Backup_Codes::notify_user_codes_running_low
+	 */
+	public function test_emails_use_recipient_locale() {
+		$user  = self::factory()->user->create_and_get( array( 'locale' => 'en_US' ) );
+		$admin = self::factory()->user->create_and_get( array( 'locale' => 'en_US' ) );
+		update_option( 'admin_email', $admin->user_email );
+		Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Backup_Codes' );
+
+		// English is always installed, so use another language for the site.
+		$site_locale = static function () {
+			return 'de_DE';
+		};
+		$locales     = array();
+		$log_locale  = static function ( $email ) use ( &$locales ) {
+			$locales[] = determine_locale();
+			return $email;
+		};
+		add_filter( 'locale', $site_locale, 1 );
+		add_filter( 'wp_mail', $log_locale );
+
+		try {
+			Two_Factor_Core::notify_user_password_reset( $user );
+			Two_Factor_Core::notify_admin_user_password_reset( $user );
+			Two_Factor_Email::get_instance()->generate_and_email_token( $user );
+			Two_Factor_Backup_Codes::notify_user_codes_running_low( $user );
+			$restored_locale = determine_locale();
+		} finally {
+			remove_filter( 'locale', $site_locale, 1 );
+			remove_filter( 'wp_mail', $log_locale );
+		}
+
+		$this->assertSame( array_fill( 0, 4, 'en_US' ), $locales );
+		$this->assertSame( 'de_DE', $restored_locale );
+	}
+
+	/**
 	 * Validate that the `two_factor_settings_changed_email` filter can customize the email
 	 * content (recipient, subject, message, headers) without being able to suppress it.
 	 *
