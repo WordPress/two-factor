@@ -65,6 +65,8 @@ The plugin follows a provider pattern. `Two_Factor_Core` owns the login intercep
 
 Auth cookies set during the password phase are tracked via `collect_auth_cookie_tokens` and invalidated before the 2FA step.
 
+A plugin that verifies one of the user's providers as part of the login itself, before step 2, returns that provider's key from the `two_factor_pre_authenticated_provider` filter. Steps 2 and 3 then let WP core's cookies through, flag the session as a two-factor session, delete the login nonce, fire `two_factor_user_authenticated`, and skip the prompt. The failed-attempt count is kept, since the prompt that shows it didn't appear.
+
 ### Provider Registration
 
 Providers are registered via the `two_factor_providers` filter, which receives and returns an array of the form:

@@ -688,6 +688,248 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Whether the plugin currently prevents WP core from sending the auth cookies.
+	 *
+	 * The WP test framework registers __return_false on send_auth_cookies at priority 10, so look
+	 * for the plugin's own callback at PHP_INT_MAX (see Two_Factor_Core::filter_authenticate).
+	 *
+	 * @return bool
+	 */
+	private function has_plugin_cookie_block() {
+		global $wp_filter;
+
+		return isset( $wp_filter['send_auth_cookies']->callbacks[ PHP_INT_MAX ]['__return_false'] );
+	}
+
+	/**
+	 * A provider that authenticated the user as part of the login completes the login
+	 * without the two-factor prompt.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
+	 * @covers Two_Factor_Core::filter_pre_authenticated_session_information
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 * @covers Two_Factor_Core::wp_login
+	 */
+	public function test_pre_authenticated_provider_completes_login() {
+		$user_id = self::factory()->user->create(
+			array(
+				'user_login' => 'username',
+				'user_pass'  => 'password',
+			)
+		);
+		Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Dummy' );
+
+		$session_manager = WP_Session_Tokens::get_instance( $user_id );
+		$this->assertCount( 0, $session_manager->get_all(), 'No user sessions are present first' );
+
+		$pre_authenticate = function ( $provider_key, $user ) use ( $user_id ) {
+			return $user_id === $user->ID ? 'Two_Factor_Dummy' : $provider_key;
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate, 10, 2 );
+
+		$authenticated = array();
+		$record        = function ( $user, $provider ) use ( &$authenticated ) {
+			$authenticated[] = array( $user->ID, $provider->get_key() );
+		};
+		add_action( 'two_factor_user_authenticated', $record, 10, 2 );
+
+		// Without the pre-authenticated provider, this would print the two-factor prompt and exit.
+		$user = wp_signon(
+			array(
+				'user_login'    => 'username',
+				'user_password' => 'password',
+			)
+		);
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate, 10 );
+		remove_action( 'two_factor_user_authenticated', $record, 10 );
+
+		$this->assertInstanceOf( WP_User::class, $user, 'The user is logged in' );
+		$this->assertSame( $user_id, $user->ID, 'The right user is logged in' );
+		$this->assertFalse( $this->has_plugin_cookie_block(), 'WP core is free to send the auth cookies' );
+		$this->assertSame( array( array( $user_id, 'Two_Factor_Dummy' ) ), $authenticated, 'two_factor_user_authenticated fired once' );
+
+		$sessions = array_values( $session_manager->get_all() );
+		$this->assertCount( 1, $sessions, 'The session of the login is kept' );
+		$this->assertSame( 'Two_Factor_Dummy', $sessions[0]['two-factor-provider'], 'The session records the provider' );
+		$this->assertEqualsWithDelta( time(), $sessions[0]['two-factor-login'], 5, 'The session is a two-factor session' );
+
+		$this->assertFalse(
+			has_filter( 'attach_session_information', array( 'Two_Factor_Core', 'filter_pre_authenticated_session_information' ) ),
+			'The session filter is removed once the login is complete'
+		);
+
+		// Later sessions of the same request are not two-factor sessions.
+		$session_manager->create( time() + HOUR_IN_SECONDS );
+		$sessions = array_values( $session_manager->get_all() );
+		$this->assertCount( 2, $sessions );
+		$this->assertArrayNotHasKey( 'two-factor-login', $sessions[1], 'Only the session of the login is flagged' );
+
+		$session_manager->destroy_all();
+	}
+
+	/**
+	 * A pre-authenticated login ends a two-factor prompt that is still open, and keeps the failed attempts.
+	 *
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 */
+	public function test_pre_authenticated_login_deletes_login_nonce_and_keeps_failed_attempts() {
+		$user_id = self::factory()->user->create(
+			array(
+				'user_login' => 'username',
+				'user_pass'  => 'password',
+			)
+		);
+		Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Dummy' );
+
+		// Someone left a prompt open, after two wrong codes.
+		$login_nonce  = Two_Factor_Core::create_login_nonce( $user_id );
+		$last_failure = time() - MINUTE_IN_SECONDS;
+		update_user_meta( $user_id, Two_Factor_Core::USER_RATE_LIMIT_KEY, $last_failure );
+		update_user_meta( $user_id, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 2 );
+
+		$this->assertTrue( Two_Factor_Core::verify_login_nonce( $user_id, $login_nonce['key'] ), 'The open prompt works first' );
+
+		$pre_authenticate = function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$user = wp_signon(
+			array(
+				'user_login'    => 'username',
+				'user_password' => 'password',
+			)
+		);
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertInstanceOf( WP_User::class, $user, 'The user is logged in' );
+		$this->assertSame( '', get_user_meta( $user_id, Two_Factor_Core::USER_META_NONCE_KEY, true ), 'The login nonce is deleted' );
+		$this->assertFalse( Two_Factor_Core::verify_login_nonce( $user_id, $login_nonce['key'] ), 'The open prompt no longer works' );
+		$this->assertSame( $last_failure, (int) get_user_meta( $user_id, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ), 'The time of the last failure is kept' );
+		$this->assertSame( 2, (int) get_user_meta( $user_id, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ), 'The failed attempts are kept' );
+
+		WP_Session_Tokens::get_instance( $user_id )->destroy_all();
+	}
+
+	/**
+	 * A pre-authenticated provider lifts a cookie block left by an earlier authentication in the same request.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
+	 */
+	public function test_pre_authenticated_provider_lifts_earlier_cookie_block() {
+		$user = $this->get_dummy_user();
+
+		Two_Factor_Core::filter_authenticate( $user );
+		$this->assertTrue( $this->has_plugin_cookie_block(), 'A two-factor user has auth cookies blocked' );
+
+		$pre_authenticate = function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		$result = Two_Factor_Core::filter_authenticate( $user );
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertSame( $user, $result );
+		$this->assertFalse( $this->has_plugin_cookie_block(), 'The pre-authenticated login is free to send auth cookies' );
+
+		// Authenticating again without the provider asks for the second factor again.
+		Two_Factor_Core::filter_authenticate( $user );
+		$this->assertTrue( $this->has_plugin_cookie_block(), 'The next authentication is blocked again' );
+		$this->assertSame(
+			array(),
+			Two_Factor_Core::filter_pre_authenticated_session_information( array(), $user->ID ),
+			'A stale pre-authentication does not flag the session'
+		);
+
+		remove_filter( 'attach_session_information', array( 'Two_Factor_Core', 'filter_pre_authenticated_session_information' ) );
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * A pre-authenticated provider that the user cannot use is ignored.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
+	 * @covers Two_Factor_Core::filter_pre_authenticated_session_information
+	 *
+	 * @dataProvider data_ignored_pre_authenticated_providers
+	 *
+	 * @param mixed $provider_key What the filter returns.
+	 */
+	public function test_pre_authenticated_provider_is_ignored( $provider_key ) {
+		$user = $this->get_dummy_user();
+
+		$pre_authenticate = function () use ( $provider_key ) {
+			return $provider_key;
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		Two_Factor_Core::filter_authenticate( $user );
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertTrue( $this->has_plugin_cookie_block(), 'The user still has to pass the two-factor prompt' );
+		$this->assertFalse(
+			has_filter( 'attach_session_information', array( 'Two_Factor_Core', 'filter_pre_authenticated_session_information' ) ),
+			'The session is not going to be flagged'
+		);
+		$this->assertSame(
+			array(),
+			Two_Factor_Core::filter_pre_authenticated_session_information( array(), $user->ID ),
+			'The session is not flagged'
+		);
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Values of the `two_factor_pre_authenticated_provider` filter that must not complete a login.
+	 *
+	 * @return array
+	 */
+	public function data_ignored_pre_authenticated_providers() {
+		return array(
+			'default'                      => array( null ),
+			'provider the user lacks'      => array( 'Two_Factor_Email' ),
+			'provider that does not exist' => array( 'Not_A_Provider' ),
+			'empty string'                 => array( '' ),
+			'not a provider key'           => array( true ),
+		);
+	}
+
+	/**
+	 * The pre-authenticated provider is not asked for when the user does not use two-factor.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::wp_login
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 */
+	public function test_pre_authenticated_provider_needs_two_factor_user() {
+		$user = self::factory()->user->create_and_get();
+
+		$calls            = 0;
+		$pre_authenticate = function () use ( &$calls ) {
+			++$calls;
+			return 'Two_Factor_Dummy';
+		};
+		$action           = new MockAction();
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		add_action( 'two_factor_user_authenticated', array( $action, 'action' ) );
+
+		Two_Factor_Core::filter_authenticate( $user );
+		Two_Factor_Core::wp_login( $user->user_login, $user );
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		remove_action( 'two_factor_user_authenticated', array( $action, 'action' ) );
+
+		$this->assertSame( 0, $calls, 'The filter does not run' );
+		$this->assertSame( 0, $action->get_call_count(), 'It was not a two-factor login' );
+		$this->assertFalse( $this->has_plugin_cookie_block() );
+	}
+
+	/**
 	 * Verify the login URL.
 	 *
 	 * @covers Two_Factor_Core::login_url
