@@ -4412,7 +4412,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify the personal data exporter is registered.
+	 * Verify the personal data exporter and eraser are registered.
 	 *
 	 * @covers Two_Factor_Core::add_hooks
 	 */
@@ -4424,6 +4424,13 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 			has_filter(
 				'wp_privacy_personal_data_exporters',
 				array( 'Two_Factor_Core', 'register_personal_data_exporter' )
+			)
+		);
+		$this->assertGreaterThan(
+			0,
+			has_filter(
+				'wp_privacy_personal_data_erasers',
+				array( 'Two_Factor_Core', 'register_personal_data_eraser' )
 			)
 		);
 	}
@@ -4720,6 +4727,88 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the eraser skips a provider that has no erasure methods.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_skips_provider_without_erasure_methods() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+		};
+		$add_provider = static function ( $providers ) use ( $provider ) {
+			$providers['Two_Factor_Standalone'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+
+		$response = Two_Factor_Core::personal_data_eraser( self::factory()->user->create_and_get()->user_email );
+
+		$this->assertTrue( $response['done'] );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+	}
+
+	/**
+	 * Verify the eraser ignores key lists that are not arrays.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_ignores_non_array_key_lists() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+
+			/**
+			 * A broken override of the erasable keys.
+			 */
+			public static function privacy_eraser_user_meta_keys() {
+				return null;
+			}
+
+			/**
+			 * A broken override of the stored keys.
+			 */
+			public static function uninstall_user_meta_keys() {
+				return false;
+			}
+		};
+		$add_provider = static function ( $providers ) {
+			$providers['Two_Factor_Broken'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Broken', $map_class );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::USER_META_NONCE_KEY, 'nonce' );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Broken', $map_class );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertFalse( metadata_exists( 'user', $user->ID, Two_Factor_Core::USER_META_NONCE_KEY ) );
+	}
+
+	/**
 	 * Verify format_privacy_timestamp() handles empty and set timestamps.
 	 *
 	 * @covers Two_Factor_Core::format_privacy_timestamp
@@ -4733,5 +4822,209 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		$this->assertNotEmpty( $formatted );
 		$this->assertStringContainsString( gmdate( 'Y', $timestamp ), $formatted );
+	}
+
+	/**
+	 * Verify the eraser registration adds the plugin entry.
+	 *
+	 * @covers Two_Factor_Core::register_personal_data_eraser
+	 */
+	public function test_register_personal_data_eraser() {
+		$erasers = Two_Factor_Core::register_personal_data_eraser( array() );
+
+		$this->assertArrayHasKey( 'two-factor', $erasers );
+		$this->assertSame( array( 'Two_Factor_Core', 'personal_data_eraser' ), $erasers['two-factor']['callback'] );
+		$this->assertNotEmpty( $erasers['two-factor']['eraser_friendly_name'] );
+	}
+
+	/**
+	 * Verify the eraser does nothing for an unknown email address.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_unknown_email() {
+		$response = Two_Factor_Core::personal_data_eraser( 'nobody@example.com' );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertFalse( $response['items_retained'] );
+		$this->assertSame( array(), $response['messages'] );
+		$this->assertTrue( $response['done'] );
+	}
+
+	/**
+	 * Verify the eraser does nothing for a user without Two Factor data.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_user_without_two_factor() {
+		$user     = self::factory()->user->create_and_get();
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertFalse( $response['items_retained'] );
+		$this->assertTrue( $response['done'] );
+	}
+
+	/**
+	 * Verify the eraser removes the short-lived records, including the
+	 * pending email code. The TOTP replay timestamp is not removed, it
+	 * still blocks reuse of the most recent code.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_removes_short_lived_records() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertTrue( $response['done'] );
+
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Core::USER_META_NONCE_KEY, true ) );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY, true ) );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY_TIMESTAMP, true ) );
+
+		// The TOTP replay timestamp is retained to keep blocking code reuse.
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify the eraser keeps the credentials so the account stays protected.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_keeps_credentials() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertSame(
+			array( 'Two_Factor_Totp', 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ),
+			get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true )
+		);
+		$this->assertSame( 'Two_Factor_Totp', get_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, true ) );
+		$this->assertNotEmpty( Two_Factor_Totp::get_instance()->get_user_totp_key( $user->ID ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, true ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify the eraser keeps the login protection records, so an erasure
+	 * request cannot reset the brute force backoff or the forced password reset.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_keeps_login_protection_records() {
+		$setup = $this->get_fully_configured_user();
+		$user  = $setup['user'];
+		Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertEquals( 3, get_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Core::USER_PASSWORD_WAS_RESET_KEY, true ) );
+	}
+
+	/**
+	 * Verify the login protection records alone are reported as retained.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_reports_retained_login_protection_records() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 2 );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertTrue( $response['items_retained'] );
+		$this->assertStringContainsString( 'login protection records', $response['messages'][0] );
+	}
+
+	/**
+	 * Verify the Two Factor details of a session are reported as retained.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_reports_retained_session_details() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta(
+			$user->ID,
+			'session_tokens',
+			array(
+				'two-factor-session' => array(
+					'expiration'          => time() + HOUR_IN_SECONDS,
+					'two-factor-login'    => time() - 90,
+					'two-factor-provider' => 'Two_Factor_Totp',
+				),
+			)
+		);
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertTrue( $response['items_retained'] );
+		$this->assertStringContainsString( 'session details', $response['messages'][0] );
+	}
+
+	/**
+	 * Verify the eraser reports the retained credentials through a message.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_reports_retained_credentials() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertTrue( $response['items_retained'] );
+		$this->assertNotEmpty( $response['messages'] );
+		$this->assertStringContainsString( 'Two Factor', $response['messages'][0] );
+	}
+
+	/**
+	 * Verify the eraser processes the keys of providers that are disabled
+	 * in the site-wide settings.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_covers_site_disabled_providers() {
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Backup_Codes' ) );
+
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify the eraser processes the keys of a custom provider that is
+	 * registered before the site-wide setting filter and disabled there.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_covers_site_disabled_custom_providers() {
+		require_once __DIR__ . '/class-two-factor-privacy-provider.php';
+
+		$register_provider = function ( $providers ) {
+			$providers['Two_Factor_Privacy_Provider'] = __DIR__ . '/class-two-factor-privacy-provider.php';
+			return $providers;
+		};
+		add_filter( 'two_factor_providers', $register_provider, 5 );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		$this->assertArrayNotHasKey( 'Two_Factor_Privacy_Provider', Two_Factor_Core::get_providers() );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Privacy_Provider::TOKEN_META_KEY, 'token' );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		remove_filter( 'two_factor_providers', $register_provider, 5 );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Privacy_Provider::TOKEN_META_KEY, true ) );
+		$this->assertNotFalse( has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
 	}
 }
