@@ -66,4 +66,13 @@ class Two_Factor_Compat {
 
 		return is_callable( $jetpack_is_module_active ) && (bool) call_user_func( $jetpack_is_module_active, 'sso' );
 	}
+
+	/**
+	 * WP Consent API
+	 *
+	 * Two Factor sets no cookies of its own, so there is nothing to ask consent for.
+	 *
+	 * @see https://wordpress.org/plugins/wp-consent-api/
+	 */
+	add_filter( 'wp_consent_api_registered_' . plugin_basename( TWO_FACTOR_DIR . 'two-factor.php' ), '__return_true' );
 }
