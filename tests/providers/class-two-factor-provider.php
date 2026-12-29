@@ -177,6 +177,18 @@ class Tests_Two_Factor_Provider extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the base privacy_export_data() returns an empty array.
+	 *
+	 * @covers Two_Factor_Provider::privacy_export_data
+	 */
+	public function test_privacy_export_data_base_returns_empty() {
+		$provider = Two_Factor_Dummy::get_instance();
+		$user     = self::factory()->user->create_and_get();
+
+		$this->assertSame( array(), $provider->privacy_export_data( $user ) );
+	}
+
+	/**
 	 * Verify is_authcode_auto_submit_enabled() defaults to true.
 	 *
 	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
@@ -214,5 +226,14 @@ class Tests_Two_Factor_Provider extends WP_UnitTestCase {
 		} finally {
 			remove_filter( 'two_factor_auto_submit_authcode', $filter, 10 );
 		}
+	}
+
+	/**
+	 * Verify the base privacy_eraser_user_meta_keys() returns an empty array.
+	 *
+	 * @covers Two_Factor_Provider::privacy_eraser_user_meta_keys
+	 */
+	public function test_privacy_eraser_user_meta_keys_base_returns_empty() {
+		$this->assertSame( array(), Two_Factor_Dummy::privacy_eraser_user_meta_keys() );
 	}
 }

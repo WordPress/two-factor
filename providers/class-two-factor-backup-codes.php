@@ -269,6 +269,8 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			return false;
 		}
 
+		$switched_locale = switch_to_user_locale( $user->ID );
+
 		if ( 0 === $count ) {
 			/* translators: %s: site name. */
 			$subject = __( '[%s] You are out of recovery codes', 'two-factor' );
@@ -339,7 +341,13 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 		}
 		$email = wp_parse_args( $email, $default_email );
 
-		return wp_mail( $email['to'], $email['subject'], $email['message'], $email['headers'] ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+		$sent = wp_mail( $email['to'], $email['subject'], $email['message'], $email['headers'] ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_mail_wp_mail -- Plugin sends a single transactional security email to the affected user.
+
+		if ( $switched_locale ) {
+			restore_previous_locale();
+		}
+
+		return $sent;
 	}
 
 	/**
@@ -732,6 +740,36 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 	public static function uninstall_user_meta_keys() {
 		return array(
 			self::BACKUP_CODES_META_KEY,
+		);
+	}
+
+	/**
+	 * Return the personal data stored for a user for the exporter.
+	 *
+	 * The codes and their hashes are never included, only how many are left.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_User $user WP_User object of the user.
+	 * @return array
+	 */
+	public function privacy_export_data( $user ) {
+		// The meta stays after the last code is used, so 0 remaining is still reported.
+		if ( ! metadata_exists( 'user', $user->ID, self::BACKUP_CODES_META_KEY ) ) {
+			return array();
+		}
+
+		$remaining = self::codes_remaining_for_user( $user );
+
+		return array(
+			array(
+				'name'  => __( 'Recovery codes', 'two-factor' ),
+				'value' => sprintf(
+					/* translators: %d: number of unused codes */
+					_n( '%d unused code', '%d unused codes', $remaining, 'two-factor' ),
+					$remaining
+				),
+			),
 		);
 	}
 }
