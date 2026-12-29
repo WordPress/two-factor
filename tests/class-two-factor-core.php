@@ -4564,7 +4564,8 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$_GET['two_factor'] = $view;
 
 		$query = new WP_User_Query(
-			Two_Factor_Core::filter_users_list_query_args(
+			apply_filters(
+				'users_list_table_query_args',
 				array(
 					'include' => $users,
 					'orderby' => 'login',
@@ -4581,6 +4582,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	 * Verify the Users screen views list users with and without Two-Factor.
 	 *
 	 * @covers Two_Factor_Core::filter_users_list_query_args
+	 * @covers Two_Factor_Core::filter_user_query_by_two_factor_status
 	 */
 	public function test_users_views_split_users_by_two_factor_status() {
 		$never_set = self::factory()->user->create(
@@ -4621,6 +4623,11 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertSame( array( 'view-c-email', 'view-d-editor' ), $this->get_users_in_two_factor_view( 'enabled', $users ) );
 		$this->assertSame( array( 'view-a-never', 'view-b-emptied' ), $this->get_users_in_two_factor_view( 'disabled', $users ) );
 
+		// Without the Email method, nobody can be asked for an email code.
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Totp' ) );
+		$this->assertSame( array( 'view-c-email' ), $this->get_users_in_two_factor_view( 'enabled', $users ) );
+		delete_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY );
+
 		// Enforcing Two-Factor for all users leaves nobody in the disabled view.
 		update_option( 'two_factor_enforced_roles', array( 'two_factor_all_users' ) );
 		$this->assertCount( 4, $this->get_users_in_two_factor_view( 'enabled', $users ) );
@@ -4629,9 +4636,58 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify users in an enforced role that is no longer registered are listed as disabled.
+	 *
+	 * @covers Two_Factor_Core::filter_user_query_by_two_factor_status
+	 */
+	public function test_users_views_ignore_enforced_roles_that_are_not_registered() {
+		add_role( 'view_custom_role', 'Custom role' );
+		$user = self::factory()->user->create(
+			array(
+				'user_login' => 'view-custom-role',
+				'role'       => 'view_custom_role',
+			)
+		);
+		update_option( 'two_factor_enforced_roles', array( 'view_custom_role' ) );
+
+		$this->assertSame( array( 'view-custom-role' ), $this->get_users_in_two_factor_view( 'enabled', array( $user ) ) );
+
+		remove_role( 'view_custom_role' );
+		clean_user_cache( $user );
+
+		$enabled  = $this->get_users_in_two_factor_view( 'enabled', array( $user ) );
+		$disabled = $this->get_users_in_two_factor_view( 'disabled', array( $user ) );
+		$is_using = Two_Factor_Core::is_user_using_two_factor( $user );
+
+		delete_option( 'two_factor_enforced_roles' );
+
+		$this->assertFalse( $is_using );
+		$this->assertSame( array(), $enabled );
+		$this->assertSame( array( 'view-custom-role' ), $disabled );
+	}
+
+	/**
+	 * Verify the views don't change the network Users screen, where the links are not shown.
+	 *
+	 * @covers Two_Factor_Core::filter_users_list_query_args
+	 */
+	public function test_users_views_leave_the_network_users_screen_alone() {
+		$_GET['two_factor'] = 'disabled';
+		set_current_screen( 'users-network' );
+
+		$args = apply_filters( 'users_list_table_query_args', array( 'number' => 20 ) );
+
+		set_current_screen( 'front' );
+		unset( $_GET['two_factor'] );
+
+		$this->assertSame( array( 'number' => 20 ), $args );
+	}
+
+	/**
 	 * Verify a Two-Factor view keeps the meta query set by another plugin.
 	 *
 	 * @covers Two_Factor_Core::filter_users_list_query_args
+	 * @covers Two_Factor_Core::filter_user_query_by_two_factor_status
 	 */
 	public function test_users_views_keep_existing_meta_query() {
 		$match    = self::factory()->user->create( array( 'user_login' => 'view-match' ) );
@@ -4645,7 +4701,8 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$_GET['two_factor'] = 'disabled';
 
 		$query = new WP_User_Query(
-			Two_Factor_Core::filter_users_list_query_args(
+			apply_filters(
+				'users_list_table_query_args',
 				array(
 					'include'    => array( $match, $other, $with_2fa ),
 					'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Small test query.
@@ -4671,12 +4728,12 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	public function test_render_users_view_field() {
 		$_GET['two_factor'] = 'disabled';
 
-		$top    = get_echo( array( 'Two_Factor_Core', 'render_users_view_field' ), array( 'top' ) );
-		$bottom = get_echo( array( 'Two_Factor_Core', 'render_users_view_field' ), array( 'bottom' ) );
+		$top    = get_echo( 'do_action', array( 'restrict_manage_users', 'top' ) );
+		$bottom = get_echo( 'do_action', array( 'restrict_manage_users', 'bottom' ) );
 
 		$_GET['two_factor'] = 'something-else';
 
-		$unknown = get_echo( array( 'Two_Factor_Core', 'render_users_view_field' ), array( 'top' ) );
+		$unknown = get_echo( 'do_action', array( 'restrict_manage_users', 'top' ) );
 
 		unset( $_GET['two_factor'] );
 
@@ -4689,13 +4746,27 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	 * Verify the Two-Factor views are added and the selected one is marked as current.
 	 *
 	 * @covers Two_Factor_Core::filter_users_views
+	 * @covers Two_Factor_Core::filter_user_query_by_two_factor_status
 	 */
 	public function test_filter_users_views() {
+		$users = self::factory()->user->create_many( 3 );
+		update_user_meta( $users[0], Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email' ) );
+
+		$total   = ( new WP_User_Query( array( 'fields' => 'ID' ) ) )->get_total();
+		$enabled = 0;
+		foreach ( get_users( array( 'fields' => 'ID' ) ) as $user_id ) {
+			$enabled += Two_Factor_Core::is_user_using_two_factor( $user_id ) ? 1 : 0;
+		}
+
 		$_GET['two_factor'] = 'enabled';
 
-		$views = Two_Factor_Core::filter_users_views( array( 'all' => '<a href="users.php" class="current" aria-current="page">All</a>' ) );
+		$views = apply_filters( 'views_users', array( 'all' => '<a href="users.php" class="current" aria-current="page">All</a>' ) );
 
 		unset( $_GET['two_factor'] );
+
+		$this->assertGreaterThan( 0, $enabled );
+		$this->assertStringContainsString( sprintf( '<span class="count">(%d)</span>', $enabled ), $views['two-factor-enabled'] );
+		$this->assertStringContainsString( sprintf( '<span class="count">(%d)</span>', $total - $enabled ), $views['two-factor-disabled'] );
 
 		$this->assertSame( array( 'all', 'two-factor-enabled', 'two-factor-disabled' ), array_keys( $views ) );
 		$this->assertStringNotContainsString( 'current', $views['all'] );

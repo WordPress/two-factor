@@ -95,7 +95,7 @@ The largest test file. Covers the full authentication lifecycle managed by `Two_
 - REST API permission callbacks (`rest_api_can_edit_user_and_update_two_factor_options`)
 - User settings actions (`trigger_user_settings_action`, `current_user_can_update_two_factor_options`)
 - Profile settings UI output (`user_two_factor_options`), including recovery-codes wording with and without the Backup Codes provider
-- Users screen "Two-Factor enabled" and "Two-Factor disabled" views, including users in enforced roles, searching inside a view and meta queries of other plugins
+- Users screen "Two-Factor enabled" and "Two-Factor disabled" views, including the counts, users in enforced roles, roles that are no longer registered, searching inside a view and meta queries of other plugins
 - Uninstall cleanup (user meta and site-wide options)
 - Filter hooks (`two_factor_providers`, `two_factor_primary_provider_for_user`, `two_factor_user_api_login_enable`)
 

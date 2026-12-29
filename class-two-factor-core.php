@@ -142,6 +142,7 @@ class Two_Factor_Core {
 		add_filter( 'manage_users_custom_column', array( __CLASS__, 'manage_users_custom_column' ), 10, 3 );
 		add_filter( 'views_users', array( __CLASS__, 'filter_users_views' ) );
 		add_filter( 'users_list_table_query_args', array( __CLASS__, 'filter_users_list_query_args' ) );
+		add_action( 'pre_user_query', array( __CLASS__, 'filter_user_query_by_two_factor_status' ) );
 		add_action( 'restrict_manage_users', array( __CLASS__, 'render_users_view_field' ) );
 
 		// 1. Prevent WP core from sending login cookies after username/password authentication (priority 30).
@@ -2797,9 +2798,9 @@ class Two_Factor_Core {
 			if ( ! wp_is_large_user_count() ) {
 				$query = new WP_User_Query(
 					array(
-						'fields'     => 'ID',
-						'number'     => 1,
-						'meta_query' => self::get_two_factor_status_meta_query( $status ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Skipped on sites with many users.
+						'fields'            => 'ID',
+						'number'            => 1,
+						'two_factor_status' => $status,
 					)
 				);
 
@@ -2834,18 +2835,7 @@ class Two_Factor_Core {
 		$current = self::get_current_two_factor_view();
 
 		if ( $current ) {
-			$meta_query = self::get_two_factor_status_meta_query( $current );
-
-			// Keep the conditions other plugins have added.
-			if ( ! empty( $args['meta_query'] ) ) {
-				$meta_query = array(
-					'relation' => 'AND',
-					$args['meta_query'],
-					$meta_query,
-				);
-			}
-
-			$args['meta_query'] = $meta_query; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Only when an admin selects the view.
+			$args['two_factor_status'] = $current;
 		}
 
 		return $args;
@@ -2877,59 +2867,74 @@ class Two_Factor_Core {
 	 * @return string Either 'enabled', 'disabled' or an empty string.
 	 */
 	private static function get_current_two_factor_view() {
+		// The links are only on the Users screen of a site.
+		if ( is_network_admin() ) {
+			return '';
+		}
+
 		$view = isset( $_GET['two_factor'] ) ? $_GET['two_factor'] : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput -- Only compared to a fixed list.
 
 		return in_array( $view, array( 'enabled', 'disabled' ), true ) ? $view : '';
 	}
 
 	/**
-	 * Build the meta query for users with or without Two-Factor.
+	 * Limit a user query to users with or without Two-Factor.
 	 *
-	 * Users in enforced roles count as enabled, since they are asked for an email code.
+	 * Runs for queries with `two_factor_status` set to 'enabled' or 'disabled'. Users in enforced
+	 * roles count as enabled, since they are asked for an email code.
+	 *
+	 * This uses one subquery instead of a `meta_query`, which joins the user meta table once per
+	 * condition and gets slow on sites with many users.
 	 *
 	 * @since 0.18.0
 	 *
-	 * @param string $status Either 'enabled' or 'disabled'.
-	 * @return array
+	 * @param WP_User_Query $query The user query.
+	 * @return void
 	 */
-	private static function get_two_factor_status_meta_query( $status ) {
+	public static function filter_user_query_by_two_factor_status( $query ) {
 		global $wpdb;
 
-		$is_enabled = 'enabled' === $status;
-		$no_methods = array( '', maybe_serialize( array() ) );
-		$meta_query = array(
-			'relation' => $is_enabled ? 'OR' : 'AND',
-			array(
-				'relation' => 'OR',
-				array(
-					'key'     => self::ENABLED_PROVIDERS_USER_META_KEY,
-					'value'   => $no_methods,
-					'compare' => $is_enabled ? 'NOT IN' : 'IN',
-				),
+		$status = $query->get( 'two_factor_status' );
+		if ( ! in_array( $status, array( 'enabled', 'disabled' ), true ) ) {
+			return;
+		}
+
+		$conditions = array(
+			$wpdb->prepare(
+				'( meta_key = %s AND meta_value NOT IN ( %s, %s ) )',
+				self::ENABLED_PROVIDERS_USER_META_KEY,
+				'',
+				maybe_serialize( array() )
 			),
 		);
 
-		if ( ! $is_enabled ) {
-			$meta_query[0][] = array(
-				'key'     => self::ENABLED_PROVIDERS_USER_META_KEY,
-				'compare' => 'NOT EXISTS',
-			);
-		}
-
 		$site_enabled = two_factor_get_enabled_providers_option();
 		if ( null === $site_enabled || in_array( 'Two_Factor_Email', $site_enabled, true ) ) {
-			// Core matches roles in the same way in WP_User_Query.
-			foreach ( (array) get_option( 'two_factor_enforced_roles', array() ) as $role ) {
-				$meta_query[] = array(
-					'key'     => $wpdb->get_blog_prefix() . 'capabilities',
-					// An empty value matches every user.
-					'value'   => 'two_factor_all_users' === $role ? '' : '"' . $role . '"',
-					'compare' => $is_enabled ? 'LIKE' : 'NOT LIKE',
+			$enforced_roles = (array) get_option( 'two_factor_enforced_roles', array() );
+
+			if ( in_array( 'two_factor_all_users', $enforced_roles, true ) ) {
+				$query->query_where .= 'enabled' === $status ? '' : ' AND 1 = 0';
+				return;
+			}
+
+			// Roles that are no longer registered are not enforced.
+			foreach ( array_intersect( $enforced_roles, array_keys( wp_roles()->get_names() ) ) as $role ) {
+				// Core matches roles in the same way in WP_User_Query.
+				$conditions[] = $wpdb->prepare(
+					'( meta_key = %s AND meta_value LIKE %s )',
+					$wpdb->get_blog_prefix() . 'capabilities',
+					'%' . $wpdb->esc_like( '"' . $role . '"' ) . '%'
 				);
 			}
 		}
 
-		return $meta_query;
+		$query->query_where .= sprintf(
+			' AND %1$s.ID %2$s ( SELECT user_id FROM %3$s WHERE %4$s )',
+			$wpdb->users,
+			'enabled' === $status ? 'IN' : 'NOT IN',
+			$wpdb->usermeta,
+			implode( ' OR ', $conditions )
+		);
 	}
 
 	/**
