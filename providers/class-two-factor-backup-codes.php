@@ -661,6 +661,7 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 		 */
 		do_action( 'two_factor_after_authentication_input', $this );
 		?>
+		<?php wp_enqueue_script( 'two-factor-login' ); ?>
 		<?php
 		submit_button( __( 'Verify', 'two-factor' ) );
 	}

@@ -405,8 +405,8 @@ class Two_Factor_Email extends Two_Factor_Provider {
 			$wait_until = (int) get_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ) + Two_Factor_Core::get_user_time_delay( $user );
 			printf(
 				/* translators: %s: human-readable time until a code can be sent, e.g. "2 minutes". */
-				esc_html__( 'No code was sent, because there were too many incorrect codes. Please wait %s, then click Resend Code.', 'two-factor' ),
-				esc_html( human_time_diff( $wait_until ) )
+				esc_html__( 'No code was sent yet. Please wait %s, then click Resend Code.', 'two-factor' ),
+				esc_html( human_time_diff( max( time(), $wait_until ) ) )
 			);
 			?>
 		</p>

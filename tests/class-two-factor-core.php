@@ -2095,7 +2095,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertStringNotContainsString( "wasn't you", $contents );
 		$this->assertStringContainsString( 'failed verification code', $contents );
 		$this->assertStringContainsString( 'someone else may know your password', $contents );
-		$this->assertStringContainsString( 'Change your password after you log in', $contents );
+		$this->assertStringContainsString( 'Change your password.', $contents );
 		$this->assertStringContainsString(
 			'The last attempt was ' . human_time_diff( $one_minute_ago ) . ' ago',
 			$contents
@@ -4474,6 +4474,22 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'id="login_notice"', $output );
 
 		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Verify a plugin can block a user who has no failed attempt, without an error or a huge waiting time.
+	 *
+	 * @covers Two_Factor_Core::process_provider
+	 */
+	public function test_process_provider_rate_limited_without_failed_attempt() {
+		$user = self::factory()->user->create_and_get();
+
+		add_filter( 'two_factor_is_user_rate_limited', '__return_true' );
+		$result = Two_Factor_Core::process_provider( Two_Factor_Dummy::get_instance(), $user, true );
+		remove_filter( 'two_factor_is_user_rate_limited', '__return_true' );
+
+		$this->assertSame( 'two_factor_too_fast', $result->get_error_code() );
+		$this->assertStringContainsString( 'Please wait 1 second', $result->get_error_message() );
 	}
 
 	/**
