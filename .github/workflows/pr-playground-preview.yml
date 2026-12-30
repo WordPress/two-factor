@@ -24,7 +24,7 @@ jobs:
       pull-requests: write
 
     steps:
-      - name: Get PR number
+      - name: Get PR number and Playground blueprint
         id: pr
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -38,10 +38,27 @@ jobs:
             if (!prs.data.length) throw new Error('No open PR found for this branch');
             core.setOutput('number', prs.data[0].number);
 
+            // The action's own blueprint clones the base repository, which does not have a fork's branch.
+            // See https://github.com/WordPress/action-wp-playground-pr-preview/issues/93.
+            core.setOutput('blueprint', JSON.stringify({
+              $schema: 'https://playground.wordpress.net/blueprint-schema.json',
+              preferredVersions: { php: '8.2', wp: 'latest' },
+              steps: [{
+                step: 'installPlugin',
+                pluginData: {
+                  resource: 'git:directory',
+                  url: `https://github.com/${context.payload.workflow_run.head_repository.full_name}.git`,
+                  ref: context.payload.workflow_run.head_branch,
+                  path: '/',
+                },
+                options: { activate: true },
+              }],
+            }));
+
       - name: Post Playground preview button
         uses: WordPress/action-wp-playground-pr-preview@1b15093d61b5e98cdfeb31466f34ade495762cd7 # v4.0.0
         with:
           mode: append-to-description
-          plugin-path: .
+          blueprint: ${{ steps.pr.outputs.blueprint }}
           pr-number: ${{ steps.pr.outputs.number }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
