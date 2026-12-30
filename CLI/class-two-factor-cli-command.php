@@ -127,6 +127,14 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 		$enabled_providers = Two_Factor_Core::get_enabled_providers_for_user( $user );
 		$primary           = Two_Factor_Core::get_primary_provider_for_user( $user->ID );
 
+		// A WP_Error means two-factor is required but none of the user's methods can be used.
+		$primary_key = '';
+		if ( is_wp_error( $primary ) ) {
+			WP_CLI::warning( $this->describe_unavailable_methods( $primary, $user ) );
+		} elseif ( $primary ) {
+			$primary_key = $primary->get_key();
+		}
+
 		$backup_codes_remaining = 0;
 		if ( class_exists( 'Two_Factor_Backup_Codes' ) ) {
 			$backup_codes_remaining = Two_Factor_Backup_Codes::codes_remaining_for_user( $user );
@@ -137,7 +145,7 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 				'user_id'                => $user->ID,
 				'user_login'             => $user->user_login,
 				'using_2fa'              => $using_2fa ? 'true' : 'false',
-				'primary_provider'       => $primary ? $primary->get_key() : '',
+				'primary_provider'       => $primary_key,
 				'enabled_providers'      => implode( ', ', $enabled_providers ),
 				'backup_codes_remaining' => $backup_codes_remaining,
 			),
@@ -273,6 +281,38 @@ class Two_Factor_CLI_Command extends WP_CLI_Command {
 				)
 			);
 		}
+	}
+
+	/**
+	 * Explain to the admin running `status` why none of a user's methods can be used.
+	 *
+	 * The error's own message is written for the user on the login screen. The admin needs
+	 * the stored methods, the fallback that was tried, and what to do about it.
+	 *
+	 * @since 0.18.0
+	 *
+	 * @param WP_Error $error The error from Two_Factor_Core::get_primary_provider_for_user().
+	 * @param WP_User  $user  Target user.
+	 * @return string The warning text.
+	 */
+	private function describe_unavailable_methods( $error, $user ) {
+		$data = $error->get_error_data();
+		if ( 'no_available_2fa_methods' !== $error->get_error_code() || ! is_array( $data ) ) {
+			return $error->get_error_message();
+		}
+
+		$stored   = isset( $data['user_providers_raw'] ) ? array_filter( (array) $data['user_providers_raw'], 'is_string' ) : array();
+		$fallback = isset( $data['fallback_provider'] ) && is_string( $data['fallback_provider'] ) && '' !== $data['fallback_provider']
+			? $data['fallback_provider']
+			: __( 'none', 'two-factor' );
+
+		return sprintf(
+			/* translators: 1: comma-separated provider class names, 2: fallback provider class name, 3: user ID */
+			__( 'None of this user\'s two-factor methods are available on this site (%1$s), and the fallback (%2$s) is not available either. The user cannot log in while two-factor is required. Re-enable the method, or run "wp two-factor disable %3$d".', 'two-factor' ),
+			$stored ? implode( ', ', $stored ) : __( 'none', 'two-factor' ),
+			$fallback,
+			$user->ID
+		);
 	}
 
 	/**

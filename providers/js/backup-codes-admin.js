@@ -1,6 +1,6 @@
 /* global twoFactorBackupCodes, jQuery */
 ( function( $ ) {
-	$( '.button-two-factor-backup-codes-copy' ).click( function() {
+	$( '.button-two-factor-backup-codes-copy' ).on( 'click', function() {
 		var codesText = $( '.two-factor-backup-codes-wrapper' ).data(
 				'codesText'
 			),
@@ -24,7 +24,7 @@
 		$temp.remove();
 	} );
 
-	$( '.button-two-factor-backup-codes-generate' ).click( function() {
+	$( '.button-two-factor-backup-codes-generate' ).on( 'click', function() {
 		wp.apiRequest( {
 			method: 'POST',
 			path: twoFactorBackupCodes.restPath,
