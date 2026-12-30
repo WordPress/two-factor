@@ -4641,7 +4641,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	 * @covers Two_Factor_Core::filter_user_query_by_two_factor_status
 	 */
 	public function test_users_views_ignore_enforced_roles_that_are_not_registered() {
-		add_role( 'view_custom_role', 'Custom role' );
+		add_role( 'view_custom_role', 'Custom role' ); // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.custom_role_add_role
 		$user = self::factory()->user->create(
 			array(
 				'user_login' => 'view-custom-role',

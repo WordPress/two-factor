@@ -2969,7 +2969,7 @@ class Two_Factor_Core {
 
 		$query->query_where .= sprintf(
 			' AND %1$s.ID %2$s ( SELECT user_id FROM %3$s WHERE %4$s )',
-			$wpdb->users,
+			$wpdb->users, // phpcs:ignore WordPressVIPMinimum.Variables.RestrictedVariables.user_meta__wpdb__users
 			'enabled' === $status ? 'IN' : 'NOT IN',
 			$wpdb->usermeta,
 			implode( ' OR ', $conditions )
