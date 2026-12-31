@@ -272,6 +272,9 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 			return new WP_Error( 'invalid_key_code', __( 'Invalid Two Factor Authentication code.', 'two-factor' ), array( 'status' => 400 ) );
 		}
 
+		// Checked before the key is saved, since saving it can complete the user's first factor.
+		$was_using_two_factor = Two_Factor_Core::is_user_using_two_factor( $user_id );
+
 		if ( ! $this->set_user_totp_key( $user_id, $key ) ) {
 			return new WP_Error( 'db_error', __( 'Unable to save Two Factor Authentication code. Please re-scan the QR code and enter the code provided by your application.', 'two-factor' ), array( 'status' => 500 ) );
 		}
@@ -283,12 +286,29 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 				return new WP_Error( 'db_error', __( 'Unable to enable TOTP provider for this user.', 'two-factor' ), array( 'status' => 500 ) );
 			}
 
+			// Setting up two-factor for the first time ends the user's other sessions, like saving the profile does.
+			if ( ! $was_using_two_factor ) {
+				// Without a session token, e.g. with an application password, there is no current session to keep.
+				if ( get_current_user_id() === $user->ID && wp_get_session_token() ) {
+					wp_destroy_other_sessions();
+				} else {
+					WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
+				}
+			}
+
 			Two_Factor_Core::notify_user_two_factor_settings_changed(
 				$user,
 				Two_Factor_Core::get_enabled_providers_for_user( $user_id ),
 				$enabled_providers_before,
-				false
+				! $was_using_two_factor
 			);
+		}
+
+		// The code above proved possession of the new key, so this setup may flag the
+		// session when it gave the user their first factor. This also covers a TOTP
+		// provider that was already enabled but had no key until now.
+		if ( ! $was_using_two_factor ) {
+			Two_Factor_Core::maybe_mark_current_session_two_factor( $user_id );
 		}
 
 		ob_start();

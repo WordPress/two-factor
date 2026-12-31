@@ -235,6 +235,157 @@ class Tests_Two_Factor_Backup_Codes_REST_API extends WP_Test_REST_TestCase {
 	}
 
 	/**
+	 * Verify that generating codes still flags the session when Backup Codes was
+	 * already enabled but had no codes, so the new codes give the user their first factor.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 * @covers Two_Factor_Core::maybe_mark_current_session_two_factor
+	 */
+	public function test_generate_codes_marks_session_when_backup_codes_enabled_without_codes() {
+		$this->set_up_session_for_user( self::$admin_id );
+
+		update_user_meta( self::$admin_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Backup_Codes' ) );
+		delete_user_meta( self::$admin_id, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY );
+
+		$this->assertFalse( Two_Factor_Core::is_user_using_two_factor( self::$admin_id ) );
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'enable_provider' => true,
+			)
+		);
+
+		$response = rest_do_request( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertNotFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
+
+	/**
+	 * Verify that setting up recovery codes as the first method ends the user's other sessions, but not the current one.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_first_backup_codes_setup_destroys_other_sessions() {
+		$manager = WP_Session_Tokens::get_instance( self::$admin_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertFalse( $manager->verify( $other ) );
+		$this->assertTrue( $manager->verify( wp_get_session_token() ) );
+
+		// The email tells the user why they were logged out elsewhere.
+		$sent = tests_retrieve_phpmailer_instance()->mock_sent;
+		$this->assertStringContainsString( 'All other open sessions have been logged out.', end( $sent )['body'] );
+	}
+
+	/**
+	 * Verify that adding recovery codes to an account that already uses two-factor keeps the other sessions.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_backup_codes_setup_as_additional_method_keeps_other_sessions() {
+		update_user_meta( self::$editor_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email' ) );
+		$manager = WP_Session_Tokens::get_instance( self::$editor_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$editor_id,
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertTrue( $manager->verify( $other ) );
+	}
+
+	/**
+	 * Verify that setting up recovery codes for another user ends all of that user's sessions.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_first_backup_codes_setup_for_other_user_destroys_their_sessions() {
+		$manager = WP_Session_Tokens::get_instance( self::$editor_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$editor_id,
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertFalse( $manager->verify( $other ) );
+		$this->assertTrue( WP_Session_Tokens::get_instance( self::$admin_id )->verify( wp_get_session_token() ) );
+	}
+
+	/**
+	 * Verify that a first recovery codes setup without a session token, e.g. with an application password, ends all sessions.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_first_backup_codes_setup_without_session_token_destroys_sessions() {
+		$manager = WP_Session_Tokens::get_instance( self::$admin_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		wp_set_current_user( self::$admin_id );
+		unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertFalse( $manager->verify( $other ) );
+	}
+
+	/**
+	 * Verify that generating codes without enable_provider, as the profile page button does,
+	 * keeps the other sessions and sends no email. Saving the profile handles both.
+	 *
+	 * @covers Two_Factor_Backup_Codes::rest_generate_codes
+	 */
+	public function test_generate_codes_without_enable_provider_keeps_other_sessions() {
+		reset_phpmailer_instance();
+		$manager = WP_Session_Tokens::get_instance( self::$admin_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes' );
+		$request->set_body_params(
+			array(
+				'user_id' => self::$admin_id,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertTrue( $manager->verify( $other ) );
+		$this->assertEmpty( tests_retrieve_phpmailer_instance()->mock_sent );
+	}
+
+	/**
 	 * A nonexistent user cannot receive generated recovery codes.
 	 *
 	 * PHPUnit converts warnings to exceptions, so this also verifies that the

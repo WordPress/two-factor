@@ -132,6 +132,7 @@ Extends `WP_Test_REST_TestCase`. Tests the TOTP REST endpoints:
 
 - Setting a TOTP key with a valid/invalid/missing auth code
 - Updating an existing TOTP key
+- Ending other sessions when TOTP is the first method set up, including without a session token
 - Deleting own secret
 - Admin deleting another user's secret
 - Non-admin cannot delete another user's secret
@@ -178,6 +179,7 @@ Extends `WP_Test_REST_TestCase`. Tests the backup codes REST endpoints:
 - Generate codes and validate the downloadable file contents
 - User cannot generate codes for a different user
 - Admin can generate codes for other users
+- Ending other sessions when recovery codes are the first method set up with `enable_provider`, including without a session token; generating without `enable_provider` keeps them
 
 ### Dummy Provider — `tests/providers/class-two-factor-dummy.php`
 

@@ -517,6 +517,9 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			'method' => 'replace',
 		);
 
+		// Checked before the codes are saved, since saving them can complete the user's first factor.
+		$was_using_two_factor = Two_Factor_Core::is_user_using_two_factor( $user_id );
+
 		// Setup the return data.
 		$codes = $this->generate_codes( $user, $args );
 		$count = self::codes_remaining_for_user( $user );
@@ -545,7 +548,7 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 		}
 		$codes_text .= "\r\n";
 		$codes_text .= __( 'Each code can only be used once.', 'two-factor' ) . "\r\n";
-		$codes_text .= __( 'These codes are the only way to recover your account if you lose access to your authentication app, or other two-factor method.', 'two-factor' ) . "\r\n";
+		$codes_text .= __( 'These codes are the only way to log in unassisted if you can\'t use your other two-factor methods.', 'two-factor' ) . "\r\n";
 
 		$download_link = 'data:application/text;charset=utf-8,' . rawurlencode( $codes_text );
 
@@ -554,8 +557,35 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			'count' => esc_html( sprintf( _n( '%s unused code remaining, each recovery code can only be used once.', '%s unused codes remaining, each recovery code can only be used once.', $count, 'two-factor' ), $count ) ),
 		);
 
-		if ( $request->get_param( 'enable_provider' ) && ! Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Backup_Codes' ) ) {
-			return new WP_Error( 'db_error', __( 'Unable to enable recovery codes for this user.', 'two-factor' ), array( 'status' => 500 ) );
+		if ( $request->get_param( 'enable_provider' ) ) {
+			$enabled_providers_before = Two_Factor_Core::get_enabled_providers_for_user( $user_id );
+
+			if ( ! Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Backup_Codes' ) ) {
+				return new WP_Error( 'db_error', __( 'Unable to enable recovery codes for this user.', 'two-factor' ), array( 'status' => 500 ) );
+			}
+
+			// Setting up two-factor for the first time ends the user's other sessions, like saving the profile does.
+			if ( ! $was_using_two_factor ) {
+				// Without a session token, e.g. with an application password, there is no current session to keep.
+				if ( get_current_user_id() === $user->ID && wp_get_session_token() ) {
+					wp_destroy_other_sessions();
+				} else {
+					WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
+				}
+			}
+
+			Two_Factor_Core::notify_user_two_factor_settings_changed(
+				$user,
+				Two_Factor_Core::get_enabled_providers_for_user( $user_id ),
+				$enabled_providers_before,
+				! $was_using_two_factor
+			);
+		}
+
+		// New codes may give the user their first factor, so this may flag the session.
+		// This also covers Backup Codes that were already enabled but had no codes left.
+		if ( ! $was_using_two_factor ) {
+			Two_Factor_Core::maybe_mark_current_session_two_factor( $user_id );
 		}
 
 		return array(

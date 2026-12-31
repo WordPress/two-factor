@@ -349,6 +349,149 @@ class Tests_Two_Factor_Totp_REST_API extends WP_Test_REST_TestCase {
 	}
 
 	/**
+	 * Verify that TOTP setup still flags the session when TOTP was already enabled
+	 * but had no key, so the saved key gives the user their first factor.
+	 *
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 * @covers Two_Factor_Core::maybe_mark_current_session_two_factor
+	 */
+	public function test_user_two_factor_rest_setup_marks_session_when_totp_enabled_without_key() {
+		$this->set_up_session_for_user( self::$admin_id );
+
+		update_user_meta( self::$admin_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp' ) );
+
+		$this->assertFalse( Two_Factor_Core::is_user_using_two_factor( self::$admin_id ) );
+		$this->assertFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+
+		$key  = self::$provider->generate_key();
+		$code = self::$provider->calc_totp( $key );
+
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'key'             => $key,
+				'code'            => $code,
+				'enable_provider' => true,
+			)
+		);
+
+		$response = rest_do_request( $request );
+
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertNotFalse( Two_Factor_Core::is_current_user_session_two_factor() );
+		$this->assertTrue( Two_Factor_Core::current_user_can_update_two_factor_options( 'save' ) );
+	}
+
+	/**
+	 * Verify that setting up TOTP as the first method ends the user's other sessions, but not the current one.
+	 *
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 */
+	public function test_first_totp_setup_destroys_other_sessions() {
+		$manager = WP_Session_Tokens::get_instance( self::$admin_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$key     = self::$provider->generate_key();
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'key'             => $key,
+				'code'            => self::$provider->calc_totp( $key ),
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertFalse( $manager->verify( $other ) );
+		$this->assertTrue( $manager->verify( wp_get_session_token() ) );
+
+		// The email tells the user why they were logged out elsewhere.
+		$sent = tests_retrieve_phpmailer_instance()->mock_sent;
+		$this->assertStringContainsString( 'All other open sessions have been logged out.', end( $sent )['body'] );
+	}
+
+	/**
+	 * Verify that adding TOTP to an account that already uses two-factor keeps the other sessions.
+	 *
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 */
+	public function test_totp_setup_as_additional_method_keeps_other_sessions() {
+		update_user_meta( self::$editor_id, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email' ) );
+		$manager = WP_Session_Tokens::get_instance( self::$editor_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$key     = self::$provider->generate_key();
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$editor_id,
+				'key'             => $key,
+				'code'            => self::$provider->calc_totp( $key ),
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertTrue( $manager->verify( $other ) );
+	}
+
+	/**
+	 * Verify that setting up TOTP for another user ends all of that user's sessions.
+	 *
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 */
+	public function test_first_totp_setup_for_other_user_destroys_their_sessions() {
+		$manager = WP_Session_Tokens::get_instance( self::$editor_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		$this->set_up_session_for_user( self::$admin_id );
+
+		$key     = self::$provider->generate_key();
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$editor_id,
+				'key'             => $key,
+				'code'            => self::$provider->calc_totp( $key ),
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertFalse( $manager->verify( $other ) );
+		$this->assertTrue( WP_Session_Tokens::get_instance( self::$admin_id )->verify( wp_get_session_token() ) );
+	}
+
+	/**
+	 * Verify that a first TOTP setup without a session token, e.g. with an application password, ends all sessions.
+	 *
+	 * @covers Two_Factor_Totp::rest_setup_totp
+	 */
+	public function test_first_totp_setup_without_session_token_destroys_sessions() {
+		$manager = WP_Session_Tokens::get_instance( self::$admin_id );
+		$other   = $manager->create( time() + HOUR_IN_SECONDS );
+		wp_set_current_user( self::$admin_id );
+		unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
+
+		$key     = self::$provider->generate_key();
+		$request = new WP_REST_Request( 'POST', '/' . Two_Factor_Core::REST_NAMESPACE . '/totp' );
+		$request->set_body_params(
+			array(
+				'user_id'         => self::$admin_id,
+				'key'             => $key,
+				'code'            => self::$provider->calc_totp( $key ),
+				'enable_provider' => true,
+			)
+		);
+		$this->assertEquals( 200, rest_do_request( $request )->get_status() );
+
+		$this->assertFalse( $manager->verify( $other ) );
+	}
+
+	/**
 	 * Verify secret deletion via REST API.
 	 *
 	 * @covers Two_Factor_Totp::rest_delete_totp
