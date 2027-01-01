@@ -89,7 +89,7 @@ The largest test file. Covers the full authentication lifecycle managed by `Two_
 - Login interception (`filter_authenticate`, `show_two_factor_login`, `process_provider`)
 - Logins whose second factor was verified with the first (`two_factor_pre_authenticated_provider`): prompt skipped, session marked as two-factor, open prompt's login nonce deleted and failed attempts kept, unavailable providers ignored
 - Login nonce creation, verification, and deletion
-- Rate limiting (`get_user_time_delay`, `is_user_rate_limited`, `clear_login_rate_limit`)
+- Rate limiting (`get_user_time_delay`, `is_user_rate_limited`, `clear_login_rate_limit`), including clearing it after a valid code and showing earlier failed attempts on the revalidation screen
 - Session management: two-factor factored vs. non-factored sessions, session destruction on 2FA enable/disable, revalidation
 - Password reset flow (compromise detection, email notifications, reset notices and their nonce validation)
 - REST API permission callbacks (`rest_api_can_edit_user_and_update_two_factor_options`)

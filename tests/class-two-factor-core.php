@@ -2095,7 +2095,7 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertStringNotContainsString( "wasn't you", $contents );
 		$this->assertStringContainsString( 'failed verification code', $contents );
 		$this->assertStringContainsString( 'someone else may know your password', $contents );
-		$this->assertStringContainsString( 'Change your password after you log in', $contents );
+		$this->assertStringContainsString( 'Change your password.', $contents );
 		$this->assertStringContainsString(
 			'The last attempt was ' . human_time_diff( $one_minute_ago ) . ' ago',
 			$contents
@@ -4438,6 +4438,61 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify a valid code clears earlier failed attempts, also when revalidating a session.
+	 *
+	 * @covers Two_Factor_Core::process_provider
+	 */
+	public function test_process_provider_valid_code_clears_failed_attempts() {
+		$user = $this->get_dummy_user();
+		wp_set_current_user( $user->ID );
+
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 3 );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, time() - HOUR_IN_SECONDS );
+
+		$this->assertTrue( Two_Factor_Core::process_provider( Two_Factor_Dummy::get_instance(), $user, true ) );
+		$this->assertSame( '', get_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ) );
+		$this->assertSame( '', get_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ) );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Verify the revalidation screen shows earlier failed attempts, since a valid code clears them.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_revalidation_shows_failed_attempts() {
+		$user = $this->get_dummy_user();
+
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 3 );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, time() - HOUR_IN_SECONDS );
+
+		ob_start();
+		Two_Factor_Core::login_html( $user, 'nonce', '', '', 'Two_Factor_Dummy', 'revalidate_2fa' );
+		$output = ob_get_clean();
+
+		$this->assertStringContainsString( 'id="login_notice"', $output );
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Verify a plugin can block a user who has no failed attempt, without an error or a huge waiting time.
+	 *
+	 * @covers Two_Factor_Core::process_provider
+	 */
+	public function test_process_provider_rate_limited_without_failed_attempt() {
+		$user = self::factory()->user->create_and_get();
+
+		add_filter( 'two_factor_is_user_rate_limited', '__return_true' );
+		$result = Two_Factor_Core::process_provider( Two_Factor_Dummy::get_instance(), $user, true );
+		remove_filter( 'two_factor_is_user_rate_limited', '__return_true' );
+
+		$this->assertSame( 'two_factor_too_fast', $result->get_error_code() );
+		$this->assertStringContainsString( 'Please wait 1 second', $result->get_error_message() );
+	}
+
+	/**
 	 * Verify process_provider() returns true when authentication succeeds.
 	 *
 	 * @covers Two_Factor_Core::process_provider
@@ -4551,6 +4606,25 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 
 		$this->assertFalse( $result, 'Filter return value overrides default' );
 		$this->assertSame( $user->ID, $filter_received_user_id, 'Filter receives correct user ID' );
+	}
+
+	/**
+	 * Verify login_html() prints errors with the core notice markup.
+	 *
+	 * @covers Two_Factor_Core::login_html
+	 */
+	public function test_login_html_error_uses_core_notice_markup() {
+		$user = $this->get_dummy_user();
+
+		ob_start();
+		Two_Factor_Core::login_html( $user, 'nonce', '', 'Wrong <b>code</b>', 'Two_Factor_Dummy' );
+		$output = ob_get_clean();
+
+		// The order of the attributes differs between WordPress versions.
+		$this->assertSame( 1, preg_match( '#<div [^>]*id="login_error"[^>]*><p>Wrong &lt;b&gt;code&lt;/b&gt;</p></div>#', $output, $matches ) );
+		$this->assertStringContainsString( 'class="notice notice-error"', $matches[0] );
+
+		$this->clean_dummy_user();
 	}
 
 	/**

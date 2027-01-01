@@ -631,14 +631,14 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Verify the email form remains visible with disabled controls during a lockout.
+	 * Verify the buttons of the email form stay usable during a lockout.
 	 *
-	 * Showing an interactive resend button during a lockout misleads the user
-	 * into thinking it will work.
+	 * Nothing enables them again when the lockout ends, and process_provider() blocks
+	 * attempts that come too early.
 	 *
 	 * @covers Two_Factor_Email::authentication_page
 	 */
-	public function test_authentication_page_disables_controls_when_rate_limited() {
+	public function test_authentication_page_keeps_controls_enabled_when_rate_limited() {
 		$user = self::factory()->user->create_and_get();
 		$this->provider->generate_token( $user->ID );
 
@@ -650,16 +650,9 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 		$output = ob_get_clean();
 
 		$this->assertStringContainsString( 'A verification code has been sent', $output );
-		$this->assertSame(
-			1,
-			preg_match( '/<input[^>]*name="submit"[^>]*disabled/', $output ),
-			'Verify button must remain visible and be disabled during the lockout'
-		);
-		$this->assertSame(
-			1,
-			preg_match( '/<input[^>]*name="' . preg_quote( Two_Factor_Email::INPUT_NAME_RESEND_CODE, '/' ) . '"[^>]*disabled/', $output ),
-			'Resend Code button must remain visible and be disabled during the lockout'
-		);
+		$this->assertStringContainsString( 'name="submit"', $output );
+		$this->assertStringContainsString( 'name="' . Two_Factor_Email::INPUT_NAME_RESEND_CODE . '"', $output );
+		$this->assertStringNotContainsString( 'disabled', $output );
 	}
 
 	/**
@@ -685,6 +678,7 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 			'No email must be sent when authentication_page() is called while rate-limited'
 		);
 		$this->assertStringNotContainsString( 'A verification code has been sent', $output );
+		$this->assertStringContainsString( 'No code was sent', $output );
 	}
 
 	/**

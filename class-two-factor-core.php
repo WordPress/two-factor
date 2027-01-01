@@ -1283,8 +1283,8 @@ class Two_Factor_Core {
 				esc_html(
 					/* translators: 1: number of failed verification code attempts, 2: human-readable time since the last attempt, e.g. "5 minutes" */
 					_n(
-						'%1$s failed verification code attempt on this account. The last attempt was %2$s ago. If you did not make this attempt, someone else may know your password. Change your password after you log in.',
-						'%1$s failed verification code attempts on this account. The last attempt was %2$s ago. If you did not make these attempts, someone else may know your password. Change your password after you log in.',
+						'%1$s failed verification code attempt on this account. The last attempt was %2$s ago. If you did not make this attempt, someone else may know your password. Change your password.',
+						'%1$s failed verification code attempts on this account. The last attempt was %2$s ago. If you did not make these attempts, someone else may know your password. Change your password.',
 						$failed_login_count,
 						'two-factor'
 					)
@@ -1410,8 +1410,15 @@ class Two_Factor_Core {
 		login_header();
 
 		if ( ! empty( $error_msg ) ) {
-			echo '<div id="login_error"><strong>' . esc_html( $error_msg ) . '</strong><br></div>';
-		} elseif ( 'validate_2fa' === $action ) {
+			// Same markup as core login errors, so it gets the core styles.
+			wp_admin_notice(
+				esc_html( $error_msg ),
+				array(
+					'type' => 'error',
+					'id'   => 'login_error',
+				)
+			);
+		} else {
 			self::maybe_show_last_login_failure_notice( $user );
 		}
 		?>
@@ -1810,9 +1817,9 @@ class Two_Factor_Core {
 	/**
 	 * Clear the login rate-limit and failed-attempt counter for a user.
 	 *
-	 * Used by the WP-CLI `unlock` and `disable` (all) commands so there is one
-	 * tested code path for clearing throttle state rather than deleting the meta
-	 * keys directly from each call site.
+	 * Used after a valid code and by the WP-CLI `unlock` and `disable` (all)
+	 * commands so there is one tested code path for clearing throttle state rather
+	 * than deleting the meta keys directly from each call site.
 	 *
 	 * @since 0.17.0
 	 *
@@ -2086,8 +2093,6 @@ class Two_Factor_Core {
 		}
 
 		self::delete_login_nonce( $user->ID );
-		delete_user_meta( $user->ID, self::USER_RATE_LIMIT_KEY );
-		delete_user_meta( $user->ID, self::USER_FAILED_LOGIN_ATTEMPTS_KEY );
 
 		$rememberme = false;
 		if ( ! empty( $_REQUEST['rememberme'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Request read only after successful verify_login_nonce() in this request.
@@ -2382,14 +2387,15 @@ class Two_Factor_Core {
 		// Rate limit two factor authentication attempts, including pre-processing (e.g. resend).
 		if ( true === self::is_user_rate_limited( $user ) ) {
 			$time_delay = self::get_user_time_delay( $user );
-			$last_login = get_user_meta( $user->ID, self::USER_RATE_LIMIT_KEY, true );
+			$last_login = (int) get_user_meta( $user->ID, self::USER_RATE_LIMIT_KEY, true );
 
 			return new WP_Error(
 				'two_factor_too_fast',
 				sprintf(
 					/* translators: %s: human-readable time until another attempt is allowed, e.g. "2 minutes". */
-					__( 'Too many incorrect verification codes. Please wait %s and reload this page to try again.', 'two-factor' ),
-					human_time_diff( $last_login + $time_delay )
+					__( 'Too many incorrect verification codes. Please wait %s and try again.', 'two-factor' ),
+					// Not in the past: a plugin can block a user who has no recent failed attempt.
+					human_time_diff( max( time(), $last_login + $time_delay ) )
 				)
 			);
 		}
@@ -2419,6 +2425,9 @@ class Two_Factor_Core {
 				__( 'ERROR: Invalid verification code.', 'two-factor' )
 			);
 		}
+
+		// A valid code ends the waiting time and the count of failed attempts, for logins and revalidations.
+		self::clear_login_rate_limit( $user );
 
 		return true;
 	}
