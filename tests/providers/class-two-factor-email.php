@@ -607,6 +607,30 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the email code input keeps the one-time-code hint and disables auto-submit for 6 digit codes.
+	 *
+	 * @covers Two_Factor_Email::authentication_page
+	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
+	 */
+	public function test_authentication_page_six_digit_token_disables_auto_submit() {
+		$user   = self::factory()->user->create_and_get();
+		$length = function () {
+			return 6;
+		};
+		add_filter( 'two_factor_email_token_length', $length );
+		try {
+			ob_start();
+			$this->provider->authentication_page( $user );
+			$output = ob_get_clean();
+		} finally {
+			remove_filter( 'two_factor_email_token_length', $length );
+		}
+
+		$this->assertStringContainsString( 'autocomplete="one-time-code"', $output );
+		$this->assertStringContainsString( ' data-no-auto-submit', $output );
+	}
+
+	/**
 	 * Verify the two_factor_auto_submit_authcode filter adds the data-no-auto-submit attribute.
 	 *
 	 * @covers Two_Factor_Email::authentication_page
@@ -628,6 +652,32 @@ class Tests_Two_Factor_Email extends WP_UnitTestCase {
 		}
 
 		$this->assertStringContainsString( ' data-no-auto-submit', $output );
+	}
+
+	/**
+	 * Verify the two_factor_auto_submit_authcode filter receives the code length.
+	 *
+	 * @covers Two_Factor_Email::authentication_page
+	 * @covers Two_Factor_Provider::is_authcode_auto_submit_enabled
+	 */
+	public function test_auto_submit_filter_receives_code_length() {
+		$user     = self::factory()->user->create_and_get();
+		$received = null;
+
+		$filter = function ( $auto_submit, $provider_key, $code_length ) use ( &$received ) {
+			$received = $code_length;
+			return $auto_submit;
+		};
+		add_filter( 'two_factor_auto_submit_authcode', $filter, 10, 3 );
+		try {
+			ob_start();
+			$this->provider->authentication_page( $user );
+			ob_get_clean();
+		} finally {
+			remove_filter( 'two_factor_auto_submit_authcode', $filter, 10 );
+		}
+
+		$this->assertSame( 8, $received );
 	}
 
 	/**
