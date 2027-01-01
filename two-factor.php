@@ -197,7 +197,8 @@ function two_factor_filter_enabled_providers_for_user( $enabled, $user_id ) { //
  * Whether a user belongs to a role for which Two-Factor is enforced.
  *
  * On multisite, the `super_admin` pseudo-role matches network super admins,
- * who may have no role on the current site.
+ * who may have no role on the current site. The `two_factor_all_users`
+ * pseudo-role matches every user, so roles added later are covered too.
  *
  * @since 0.18.0
  *
@@ -213,6 +214,10 @@ function two_factor_user_has_enforced_role( $user_id ) {
 	$user = get_userdata( $user_id );
 	if ( ! $user ) {
 		return false;
+	}
+
+	if ( in_array( 'two_factor_all_users', $enforced_roles, true ) ) {
+		return true;
 	}
 
 	if ( is_multisite() && in_array( 'super_admin', $enforced_roles, true ) && is_super_admin( $user_id ) ) {
