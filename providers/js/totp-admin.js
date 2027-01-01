@@ -116,6 +116,38 @@
 				if ( totpUrl ) {
 					generateQrCode( totpUrl );
 				}
+			} ).fail( function( response, status ) {
+				var errorMessage =
+						( response &&
+							response.responseJSON &&
+							response.responseJSON.message ) ||
+						( response && response.statusText ) ||
+						status ||
+						'',
+					data =
+						response &&
+						response.responseJSON &&
+						response.responseJSON.data,
+					$error = $( '#totp-reset-error' );
+
+				if ( ! $error.length ) {
+					$error = $(
+						'<div class="error" id="totp-reset-error"><p></p></div>'
+					).insertAfter( $( '.reset-totp-key' ).closest( 'p' ) );
+				}
+
+				$error.find( 'p' ).empty().append( document.createTextNode( errorMessage ) );
+
+				if ( data && data.revalidate_url ) {
+					$error
+						.find( 'p' )
+						.append( ' ' )
+						.append(
+							$( '<a></a>' )
+								.attr( 'href', data.revalidate_url )
+								.text( twoFactorTotpAdmin.revalidate )
+						);
+				}
 			} );
 		}
 	);

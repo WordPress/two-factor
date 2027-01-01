@@ -35,6 +35,7 @@
 			var $codesList = $( '.two-factor-backup-codes-unused-codes' ),
 				i;
 
+			$( '.two-factor-backup-codes-error' ).hide().text( '' );
 			$( '.two-factor-backup-codes-wrapper' ).show();
 			$codesList.html( '' );
 			$codesList.css( {
@@ -62,6 +63,37 @@
 				'href',
 				response.download_link
 			);
+		} ).fail( function( response, status ) {
+			var message =
+				( response &&
+					response.responseJSON &&
+					response.responseJSON.message ) ||
+				twoFactorBackupCodes.error ||
+				status ||
+				'',
+				data =
+					response &&
+					response.responseJSON &&
+					response.responseJSON.data,
+				$error = $( '.two-factor-backup-codes-error' );
+
+			if ( ! $error.length ) {
+				$error = $(
+					'<p class="two-factor-backup-codes-error" style="color:#d63638;"></p>'
+				).insertBefore( '.two-factor-backup-codes-wrapper' );
+			}
+
+			$error.empty().append( document.createTextNode( message ) ).show();
+
+			if ( data && data.revalidate_url ) {
+				$error
+					.append( ' ' )
+					.append(
+						$( '<a></a>' )
+							.attr( 'href', data.revalidate_url )
+							.text( twoFactorBackupCodes.revalidate )
+					);
+			}
 		} );
 	} );
 }( jQuery ) );

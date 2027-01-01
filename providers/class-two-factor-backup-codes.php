@@ -396,8 +396,10 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			'two-factor-backup-codes-admin',
 			'twoFactorBackupCodes',
 			array(
-				'restPath' => Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes',
-				'userId'   => $user->ID,
+				'restPath'   => Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes',
+				'userId'     => $user->ID,
+				'error'      => __( 'Could not generate new recovery codes.', 'two-factor' ),
+				'revalidate' => __( 'Revalidate now', 'two-factor' ),
 			)
 		);
 		wp_enqueue_script( 'two-factor-backup-codes-admin' );
@@ -423,6 +425,7 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 
 				<em><?php esc_html_e( 'This invalidates all currently stored codes.', 'two-factor' ); ?></em>
 			</p>
+			<p class="two-factor-backup-codes-error" style="display:none;color:#d63638;"></p>
 		</div>
 		<div class="two-factor-backup-codes-wrapper" style="display:none;">
 			<div class="two-factor-backup-codes-list-wrap">
