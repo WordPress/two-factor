@@ -36,6 +36,18 @@ tests_add_filter(
 	'muplugins_loaded',
 	function () {
 		require_once dirname( __DIR__ ) . '/two-factor.php';
+
+		// Record whether the first provider lookup of the request saw the site-wide setting.
+		add_filter(
+			'two_factor_providers',
+			function ( $providers ) {
+				if ( ! isset( $GLOBALS['two_factor_tests_first_lookup_filtered'] ) ) {
+					$GLOBALS['two_factor_tests_first_lookup_filtered'] = false !== has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' );
+				}
+				return $providers;
+			},
+			PHP_INT_MAX
+		);
 	}
 );
 

@@ -76,13 +76,23 @@ function two_factor_register_admin_hooks() {
 
 	// Load settings page assets when in admin.
 	// Settings assets handled inline via standard markup; no extra CSS enqueued.
-
-	/* Enforcement filters: restrict providers based on saved enabled-providers option. */
-	add_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' );
-	add_filter( 'two_factor_enabled_providers_for_user', 'two_factor_filter_enabled_providers_for_user', 10, 2 );
 }
 
 add_action( 'init', 'two_factor_register_admin_hooks' );
+
+/*
+ * Enforcement filters: restrict providers based on saved enabled-providers option.
+ *
+ * Added when the plugin loads, not on `init`: Two_Factor_Core::get_providers()
+ * also runs on `init` and instantiates every provider it is given, and the
+ * provider constructors register REST routes and other hooks. The site-wide
+ * setting must already apply to that first call.
+ *
+ * The provider filter runs last, so that it also removes a disabled provider
+ * that a plugin loaded after Two-Factor registers at the default priority.
+ */
+add_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers', PHP_INT_MAX );
+add_filter( 'two_factor_enabled_providers_for_user', 'two_factor_filter_enabled_providers_for_user', 10, 2 );
 
 /**
  * Add the Two Factor settings page under Settings.
@@ -158,7 +168,8 @@ function two_factor_filter_enabled_providers( $providers ) {
 	}
 
 	// On the settings page itself, show all providers so admins can change the selection.
-	$current_screen = is_admin() ? get_current_screen() : false;
+	// get_current_screen() is not defined yet when this runs on `init` in wp-admin.
+	$current_screen = ( is_admin() && function_exists( 'get_current_screen' ) ) ? get_current_screen() : false;
 	if ( $current_screen && 'settings_page_two-factor-settings' === $current_screen->base ) {
 		return $providers;
 	}

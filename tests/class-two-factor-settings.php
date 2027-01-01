@@ -123,11 +123,41 @@ class Tests_Two_Factor_Settings extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Site-wide enforcement filters are registered on init.
+	 * Site-wide enforcement filters are registered.
 	 */
 	public function test_init_registers_enforcement_filters() {
-		$this->assertSame( 10, has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
+		$this->assertSame( PHP_INT_MAX, has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
 		$this->assertSame( 10, has_filter( 'two_factor_enabled_providers_for_user', 'two_factor_filter_enabled_providers_for_user' ) );
+	}
+
+	/**
+	 * The first provider lookup of a request, which instantiates the providers
+	 * on `init`, already applies the site-wide setting. Otherwise a provider
+	 * disabled in the settings still registers its REST routes and hooks.
+	 */
+	public function test_first_provider_lookup_applies_site_setting() {
+		$this->assertTrue( $GLOBALS['two_factor_tests_first_lookup_filtered'] ?? false );
+	}
+
+	/**
+	 * A provider that another plugin registers after Two-Factor has loaded, at
+	 * the default priority, is still removed when the site setting excludes it.
+	 */
+	public function test_site_setting_applies_to_provider_registered_later() {
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		$register_custom_provider = function ( $providers ) {
+			$providers['Two_Factor_Tests_Custom_Provider'] = '';
+			return $providers;
+		};
+		add_filter( 'two_factor_providers', $register_custom_provider );
+
+		$providers = apply_filters( 'two_factor_providers', array( 'Two_Factor_Email' => '' ) );
+
+		remove_filter( 'two_factor_providers', $register_custom_provider );
+
+		$this->assertArrayHasKey( 'Two_Factor_Email', $providers );
+		$this->assertArrayNotHasKey( 'Two_Factor_Tests_Custom_Provider', $providers );
 	}
 
 	/**
