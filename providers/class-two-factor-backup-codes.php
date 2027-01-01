@@ -396,9 +396,10 @@ class Two_Factor_Backup_Codes extends Two_Factor_Provider {
 			'two-factor-backup-codes-admin',
 			'twoFactorBackupCodes',
 			array(
-				'restPath' => Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes',
-				'userId'   => $user->ID,
-				'error'    => __( 'Could not generate new recovery codes.', 'two-factor' ),
+				'restPath'   => Two_Factor_Core::REST_NAMESPACE . '/generate-backup-codes',
+				'userId'     => $user->ID,
+				'error'      => __( 'Could not generate new recovery codes.', 'two-factor' ),
+				'revalidate' => __( 'Revalidate now', 'two-factor' ),
 			)
 		);
 		wp_enqueue_script( 'two-factor-backup-codes-admin' );

@@ -71,6 +71,10 @@
 				twoFactorBackupCodes.error ||
 				status ||
 				'',
+				data =
+					response &&
+					response.responseJSON &&
+					response.responseJSON.data,
 				$error = $( '.two-factor-backup-codes-error' );
 
 			if ( ! $error.length ) {
@@ -79,7 +83,17 @@
 				).insertBefore( '.two-factor-backup-codes-wrapper' );
 			}
 
-			$error.text( message ).show();
+			$error.empty().append( document.createTextNode( message ) ).show();
+
+			if ( data && data.revalidate_url ) {
+				$error
+					.append( ' ' )
+					.append(
+						$( '<a></a>' )
+							.attr( 'href', data.revalidate_url )
+							.text( twoFactorBackupCodes.revalidate )
+					);
+			}
 		} );
 	} );
 }( jQuery ) );
