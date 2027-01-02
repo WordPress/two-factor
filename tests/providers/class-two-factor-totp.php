@@ -106,6 +106,39 @@ class Tests_Two_Factor_Totp extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Verify the setup form has no submit button.
+	 *
+	 * It is printed inside the profile form, before "Update Profile". Browsers use the first
+	 * submit button when a user presses Enter in any field, so one here would stop the profile
+	 * from being saved.
+	 *
+	 * @covers Two_Factor_Totp::user_two_factor_options
+	 */
+	public function test_user_two_factor_options_has_no_submit_button() {
+		$user = new WP_User( self::factory()->user->create() );
+
+		ob_start();
+		$this->provider->user_two_factor_options( $user );
+		$content = ob_get_clean();
+
+		$verify = new WP_HTML_Tag_Processor( $content );
+		$this->assertTrue( $verify->next_tag( array( 'class_name' => 'totp-submit' ) ) );
+		$this->assertSame( 'button', $verify->get_attribute( 'type' ) );
+
+		$tags = new WP_HTML_Tag_Processor( $content );
+		while ( $tags->next_tag() ) {
+			$type = strtolower( (string) $tags->get_attribute( 'type' ) );
+
+			if ( 'INPUT' === $tags->get_tag() ) {
+				$this->assertNotContains( $type, array( 'submit', 'image' ) );
+			} elseif ( 'BUTTON' === $tags->get_tag() ) {
+				// A button without a type is a submit button.
+				$this->assertContains( $type, array( 'button', 'reset' ) );
+			}
+		}
+	}
+
+	/**
 	 * Verify QR code URL generation.
 	 *
 	 * @covers Two_Factor_Totp::generate_qr_code_url

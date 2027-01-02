@@ -444,7 +444,8 @@ class Two_Factor_Totp extends Two_Factor_Provider {
 							?>
 							<input type="text" inputmode="numeric" name="two-factor-totp-authcode" id="two-factor-totp-authcode" class="input" value="" size="20" pattern="[0-9 ]*" placeholder="<?php echo esc_attr( $placeholder ); ?>" autocomplete="off">
 						</label>
-						<input type="submit" class="button totp-submit" name="two-factor-totp-submit" value="<?php esc_attr_e( 'Verify', 'two-factor' ); ?>">
+						<?php // Not a submit button, so that pressing Enter in other profile fields saves the profile. ?>
+						<input type="button" class="button totp-submit hide-if-no-js" name="two-factor-totp-submit" value="<?php esc_attr_e( 'Verify', 'two-factor' ); ?>">
 					</p>
 					<p class="description">
 						<?php

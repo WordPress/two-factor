@@ -1987,6 +1987,7 @@ class Two_Factor_Core {
 	 * Validate that the current user can edit the specified user. If two-factor is required by the account, also verify that it's within the revalidation grace period.
 	 *
 	 * @since 0.9.0
+	 * @since 0.18.0 The revalidation error has a 403 status and a `revalidate_url`.
 	 * @param int $user_id The user ID being updated.
 	 *
 	 * @return bool|\WP_Error

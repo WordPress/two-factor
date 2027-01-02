@@ -114,6 +114,18 @@
 		}
 	);
 
+	// "Verify" is not a submit button, so handle Enter in the code field here.
+	$( '#two-factor-totp-options' ).on(
+		'keydown',
+		'#two-factor-totp-authcode',
+		function( e ) {
+			if ( 'Enter' === e.key ) {
+				e.preventDefault();
+				$( '.totp-submit' ).trigger( 'click' );
+			}
+		}
+	);
+
 	$( '#two-factor-totp-options' ).on(
 		'click',
 		'.button.reset-totp-key',
