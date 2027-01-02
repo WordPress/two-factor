@@ -24,6 +24,35 @@
 		$temp.remove();
 	} );
 
+	var showError = function( response, status ) {
+		var json = response.responseJSON || {},
+			$error = $( '#two-factor-backup-codes-error' ),
+			$message;
+
+		if ( ! $error.length ) {
+			$error = $(
+				'<div class="error" id="two-factor-backup-codes-error" role="alert"><p></p></div>'
+			).appendTo( '#two-factor-backup-codes' );
+		}
+
+		$message = $error.find( 'p' );
+		$message.text( json.message || response.statusText || status || '' );
+
+		if ( 'revalidation_required' === json.code && json.data && json.data.revalidate_url ) {
+			$message.append(
+				' ',
+				$( '<a class="button"></a>' )
+					.attr(
+						'href',
+						json.data.revalidate_url +
+							'&redirect_to=' +
+							encodeURIComponent( window.location.href.split( '#' )[ 0 ] + '#two-factor-options' )
+					)
+					.text( twoFactorBackupCodes.revalidateLabel )
+			);
+		}
+	};
+
 	$( '.button-two-factor-backup-codes-generate' ).on( 'click', function() {
 		wp.apiRequest( {
 			method: 'POST',
@@ -31,10 +60,11 @@
 			data: {
 				user_id: parseInt( twoFactorBackupCodes.userId, 10 )
 			}
-		} ).then( function( response ) {
+		} ).fail( showError ).then( function( response ) {
 			var $codesList = $( '.two-factor-backup-codes-unused-codes' ),
 				i;
 
+			$( '#two-factor-backup-codes-error' ).remove();
 			$( '.two-factor-backup-codes-wrapper' ).show();
 			$codesList.html( '' );
 			$codesList.css( {

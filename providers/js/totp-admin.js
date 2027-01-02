@@ -32,6 +32,41 @@
 		}
 	};
 
+	var showError = function( response, status, $after, hint ) {
+		var json = ( response && response.responseJSON ) || {},
+			$error = $( '#totp-setup-error' ),
+			$message;
+
+		if ( ! $error.length ) {
+			$error = $(
+				'<div class="error" id="totp-setup-error" role="alert"><p></p></div>'
+			).insertAfter( $after );
+		}
+
+		$message = $error.find( 'p' );
+		$message.text(
+			json.message || ( response && response.statusText ) || status || ''
+		);
+
+		if ( 'revalidation_required' === json.code && json.data && json.data.revalidate_url ) {
+			if ( hint ) {
+				$message.append( ' ', document.createTextNode( hint ) );
+			}
+
+			$message.append(
+				' ',
+				$( '<a class="button"></a>' )
+					.attr(
+						'href',
+						json.data.revalidate_url +
+							'&redirect_to=' +
+							encodeURIComponent( window.location.href.split( '#' )[ 0 ] + '#two-factor-options' )
+					)
+					.text( twoFactorTotpAdmin.revalidateLabel )
+			);
+		}
+	};
+
 	var checkbox = document.getElementById( 'enabled-Two_Factor_Totp' );
 
 	// Focus the auth code input when the checkbox is clicked.
@@ -63,22 +98,7 @@
 				}
 			} )
 				.fail( function( response, status ) {
-					var errorMessage =
-							( response &&
-								response.responseJSON &&
-								response.responseJSON.message ) ||
-							( response && response.statusText ) ||
-							status ||
-							'',
-						$error = $( '#totp-setup-error' );
-
-					if ( ! $error.length ) {
-						$error = $(
-							'<div class="error" id="totp-setup-error"><p></p></div>'
-						).insertAfter( $( '.totp-submit' ) );
-					}
-
-					$error.find( 'p' ).text( errorMessage );
+					showError( response, status, $( '.totp-submit' ), twoFactorTotpAdmin.rescanHint );
 
 					$( '#enabled-Two_Factor_Totp' )
 						.prop( 'checked', false )
@@ -94,10 +114,24 @@
 		}
 	);
 
+	// "Verify" is not a submit button, so handle Enter in the code field here.
+	$( '#two-factor-totp-options' ).on(
+		'keydown',
+		'#two-factor-totp-authcode',
+		function( e ) {
+			if ( 'Enter' === e.key ) {
+				e.preventDefault();
+				$( '.totp-submit' ).trigger( 'click' );
+			}
+		}
+	);
+
 	$( '#two-factor-totp-options' ).on(
 		'click',
 		'.button.reset-totp-key',
 		function( e ) {
+			var $button = $( this );
+
 			e.preventDefault();
 
 			wp.apiRequest( {
@@ -106,6 +140,8 @@
 				data: {
 					user_id: parseInt( twoFactorTotpAdmin.userId, 10 )
 				}
+			} ).fail( function( response, status ) {
+				showError( response, status, $button );
 			} ).then( function( response ) {
 				var totpUrl;
 

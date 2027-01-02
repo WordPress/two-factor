@@ -1987,6 +1987,7 @@ class Two_Factor_Core {
 	 * Validate that the current user can edit the specified user. If two-factor is required by the account, also verify that it's within the revalidation grace period.
 	 *
 	 * @since 0.9.0
+	 * @since 0.18.0 The revalidation error has a 403 status and a `revalidate_url`.
 	 * @param int $user_id The user ID being updated.
 	 *
 	 * @return bool|\WP_Error
@@ -1998,7 +1999,14 @@ class Two_Factor_Core {
 		}
 
 		if ( ! self::current_user_can_update_two_factor_options( 'save' ) ) {
-			return new WP_Error( 'revalidation_required', __( 'Two Factor Revalidation required.', 'two-factor' ) );
+			return new WP_Error(
+				'revalidation_required',
+				__( 'Two Factor Revalidation required.', 'two-factor' ),
+				array(
+					'status'         => 403,
+					'revalidate_url' => self::get_user_two_factor_revalidate_url(),
+				)
+			);
 		}
 
 		/**
