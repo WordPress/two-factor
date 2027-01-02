@@ -688,6 +688,248 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Whether the plugin currently prevents WP core from sending the auth cookies.
+	 *
+	 * The WP test framework registers __return_false on send_auth_cookies at priority 10, so look
+	 * for the plugin's own callback at PHP_INT_MAX (see Two_Factor_Core::filter_authenticate).
+	 *
+	 * @return bool
+	 */
+	private function has_plugin_cookie_block() {
+		global $wp_filter;
+
+		return isset( $wp_filter['send_auth_cookies']->callbacks[ PHP_INT_MAX ]['__return_false'] );
+	}
+
+	/**
+	 * A provider that authenticated the user as part of the login completes the login
+	 * without the two-factor prompt.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
+	 * @covers Two_Factor_Core::filter_pre_authenticated_session_information
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 * @covers Two_Factor_Core::wp_login
+	 */
+	public function test_pre_authenticated_provider_completes_login() {
+		$user_id = self::factory()->user->create(
+			array(
+				'user_login' => 'username',
+				'user_pass'  => 'password',
+			)
+		);
+		Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Dummy' );
+
+		$session_manager = WP_Session_Tokens::get_instance( $user_id );
+		$this->assertCount( 0, $session_manager->get_all(), 'No user sessions are present first' );
+
+		$pre_authenticate = function ( $provider_key, $user ) use ( $user_id ) {
+			return $user_id === $user->ID ? 'Two_Factor_Dummy' : $provider_key;
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate, 10, 2 );
+
+		$authenticated = array();
+		$record        = function ( $user, $provider ) use ( &$authenticated ) {
+			$authenticated[] = array( $user->ID, $provider->get_key() );
+		};
+		add_action( 'two_factor_user_authenticated', $record, 10, 2 );
+
+		// Without the pre-authenticated provider, this would print the two-factor prompt and exit.
+		$user = wp_signon(
+			array(
+				'user_login'    => 'username',
+				'user_password' => 'password',
+			)
+		);
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate, 10 );
+		remove_action( 'two_factor_user_authenticated', $record, 10 );
+
+		$this->assertInstanceOf( WP_User::class, $user, 'The user is logged in' );
+		$this->assertSame( $user_id, $user->ID, 'The right user is logged in' );
+		$this->assertFalse( $this->has_plugin_cookie_block(), 'WP core is free to send the auth cookies' );
+		$this->assertSame( array( array( $user_id, 'Two_Factor_Dummy' ) ), $authenticated, 'two_factor_user_authenticated fired once' );
+
+		$sessions = array_values( $session_manager->get_all() );
+		$this->assertCount( 1, $sessions, 'The session of the login is kept' );
+		$this->assertSame( 'Two_Factor_Dummy', $sessions[0]['two-factor-provider'], 'The session records the provider' );
+		$this->assertEqualsWithDelta( time(), $sessions[0]['two-factor-login'], 5, 'The session is a two-factor session' );
+
+		$this->assertFalse(
+			has_filter( 'attach_session_information', array( 'Two_Factor_Core', 'filter_pre_authenticated_session_information' ) ),
+			'The session filter is removed once the login is complete'
+		);
+
+		// Later sessions of the same request are not two-factor sessions.
+		$session_manager->create( time() + HOUR_IN_SECONDS );
+		$sessions = array_values( $session_manager->get_all() );
+		$this->assertCount( 2, $sessions );
+		$this->assertArrayNotHasKey( 'two-factor-login', $sessions[1], 'Only the session of the login is flagged' );
+
+		$session_manager->destroy_all();
+	}
+
+	/**
+	 * A pre-authenticated login ends a two-factor prompt that is still open, and keeps the failed attempts.
+	 *
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 */
+	public function test_pre_authenticated_login_deletes_login_nonce_and_keeps_failed_attempts() {
+		$user_id = self::factory()->user->create(
+			array(
+				'user_login' => 'username',
+				'user_pass'  => 'password',
+			)
+		);
+		Two_Factor_Core::enable_provider_for_user( $user_id, 'Two_Factor_Dummy' );
+
+		// Someone left a prompt open, after two wrong codes.
+		$login_nonce  = Two_Factor_Core::create_login_nonce( $user_id );
+		$last_failure = time() - MINUTE_IN_SECONDS;
+		update_user_meta( $user_id, Two_Factor_Core::USER_RATE_LIMIT_KEY, $last_failure );
+		update_user_meta( $user_id, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 2 );
+
+		$this->assertTrue( Two_Factor_Core::verify_login_nonce( $user_id, $login_nonce['key'] ), 'The open prompt works first' );
+
+		$pre_authenticate = function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$user = wp_signon(
+			array(
+				'user_login'    => 'username',
+				'user_password' => 'password',
+			)
+		);
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertInstanceOf( WP_User::class, $user, 'The user is logged in' );
+		$this->assertSame( '', get_user_meta( $user_id, Two_Factor_Core::USER_META_NONCE_KEY, true ), 'The login nonce is deleted' );
+		$this->assertFalse( Two_Factor_Core::verify_login_nonce( $user_id, $login_nonce['key'] ), 'The open prompt no longer works' );
+		$this->assertSame( $last_failure, (int) get_user_meta( $user_id, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ), 'The time of the last failure is kept' );
+		$this->assertSame( 2, (int) get_user_meta( $user_id, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ), 'The failed attempts are kept' );
+
+		WP_Session_Tokens::get_instance( $user_id )->destroy_all();
+	}
+
+	/**
+	 * A pre-authenticated provider lifts a cookie block left by an earlier authentication in the same request.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
+	 */
+	public function test_pre_authenticated_provider_lifts_earlier_cookie_block() {
+		$user = $this->get_dummy_user();
+
+		Two_Factor_Core::filter_authenticate( $user );
+		$this->assertTrue( $this->has_plugin_cookie_block(), 'A two-factor user has auth cookies blocked' );
+
+		$pre_authenticate = function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		$result = Two_Factor_Core::filter_authenticate( $user );
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertSame( $user, $result );
+		$this->assertFalse( $this->has_plugin_cookie_block(), 'The pre-authenticated login is free to send auth cookies' );
+
+		// Authenticating again without the provider asks for the second factor again.
+		Two_Factor_Core::filter_authenticate( $user );
+		$this->assertTrue( $this->has_plugin_cookie_block(), 'The next authentication is blocked again' );
+		$this->assertSame(
+			array(),
+			Two_Factor_Core::filter_pre_authenticated_session_information( array(), $user->ID ),
+			'A stale pre-authentication does not flag the session'
+		);
+
+		remove_filter( 'attach_session_information', array( 'Two_Factor_Core', 'filter_pre_authenticated_session_information' ) );
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * A pre-authenticated provider that the user cannot use is ignored.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::has_pre_authenticated_provider
+	 * @covers Two_Factor_Core::filter_pre_authenticated_session_information
+	 *
+	 * @dataProvider data_ignored_pre_authenticated_providers
+	 *
+	 * @param mixed $provider_key What the filter returns.
+	 */
+	public function test_pre_authenticated_provider_is_ignored( $provider_key ) {
+		$user = $this->get_dummy_user();
+
+		$pre_authenticate = function () use ( $provider_key ) {
+			return $provider_key;
+		};
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		Two_Factor_Core::filter_authenticate( $user );
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+
+		$this->assertTrue( $this->has_plugin_cookie_block(), 'The user still has to pass the two-factor prompt' );
+		$this->assertFalse(
+			has_filter( 'attach_session_information', array( 'Two_Factor_Core', 'filter_pre_authenticated_session_information' ) ),
+			'The session is not going to be flagged'
+		);
+		$this->assertSame(
+			array(),
+			Two_Factor_Core::filter_pre_authenticated_session_information( array(), $user->ID ),
+			'The session is not flagged'
+		);
+
+		$this->clean_dummy_user();
+	}
+
+	/**
+	 * Values of the `two_factor_pre_authenticated_provider` filter that must not complete a login.
+	 *
+	 * @return array
+	 */
+	public function data_ignored_pre_authenticated_providers() {
+		return array(
+			'default'                      => array( null ),
+			'provider the user lacks'      => array( 'Two_Factor_Email' ),
+			'provider that does not exist' => array( 'Not_A_Provider' ),
+			'empty string'                 => array( '' ),
+			'not a provider key'           => array( true ),
+		);
+	}
+
+	/**
+	 * The pre-authenticated provider is not asked for when the user does not use two-factor.
+	 *
+	 * @covers Two_Factor_Core::filter_authenticate
+	 * @covers Two_Factor_Core::wp_login
+	 * @covers Two_Factor_Core::complete_pre_authenticated_login
+	 */
+	public function test_pre_authenticated_provider_needs_two_factor_user() {
+		$user = self::factory()->user->create_and_get();
+
+		$calls            = 0;
+		$pre_authenticate = function () use ( &$calls ) {
+			++$calls;
+			return 'Two_Factor_Dummy';
+		};
+		$action           = new MockAction();
+		add_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		add_action( 'two_factor_user_authenticated', array( $action, 'action' ) );
+
+		Two_Factor_Core::filter_authenticate( $user );
+		Two_Factor_Core::wp_login( $user->user_login, $user );
+
+		remove_filter( 'two_factor_pre_authenticated_provider', $pre_authenticate );
+		remove_action( 'two_factor_user_authenticated', array( $action, 'action' ) );
+
+		$this->assertSame( 0, $calls, 'The filter does not run' );
+		$this->assertSame( 0, $action->get_call_count(), 'It was not a two-factor login' );
+		$this->assertFalse( $this->has_plugin_cookie_block() );
+	}
+
+	/**
 	 * Verify the login URL.
 	 *
 	 * @covers Two_Factor_Core::login_url
@@ -3290,6 +3532,47 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Emails are sent in the language of the recipient, and the caller's language is restored.
+	 *
+	 * @covers Two_Factor_Core::notify_user_password_reset
+	 * @covers Two_Factor_Core::notify_admin_user_password_reset
+	 * @covers Two_Factor_Email::generate_and_email_token
+	 * @covers Two_Factor_Backup_Codes::notify_user_codes_running_low
+	 */
+	public function test_emails_use_recipient_locale() {
+		$user  = self::factory()->user->create_and_get( array( 'locale' => 'en_US' ) );
+		$admin = self::factory()->user->create_and_get( array( 'locale' => 'en_US' ) );
+		update_option( 'admin_email', $admin->user_email );
+		Two_Factor_Core::enable_provider_for_user( $user->ID, 'Two_Factor_Backup_Codes' );
+
+		// English is always installed, so use another language for the site.
+		$site_locale = static function () {
+			return 'de_DE';
+		};
+		$locales     = array();
+		$log_locale  = static function ( $email ) use ( &$locales ) {
+			$locales[] = determine_locale();
+			return $email;
+		};
+		add_filter( 'locale', $site_locale, 1 );
+		add_filter( 'wp_mail', $log_locale );
+
+		try {
+			Two_Factor_Core::notify_user_password_reset( $user );
+			Two_Factor_Core::notify_admin_user_password_reset( $user );
+			Two_Factor_Email::get_instance()->generate_and_email_token( $user );
+			Two_Factor_Backup_Codes::notify_user_codes_running_low( $user );
+			$restored_locale = determine_locale();
+		} finally {
+			remove_filter( 'locale', $site_locale, 1 );
+			remove_filter( 'wp_mail', $log_locale );
+		}
+
+		$this->assertSame( array_fill( 0, 4, 'en_US' ), $locales );
+		$this->assertSame( 'de_DE', $restored_locale );
+	}
+
+	/**
 	 * Validate that the `two_factor_settings_changed_email` filter can customize the email
 	 * content (recipient, subject, message, headers) without being able to suppress it.
 	 *
@@ -4276,6 +4559,92 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Get a user ID that does not belong to any user.
+	 *
+	 * @return int
+	 */
+	private function get_missing_user_id() {
+		global $wpdb;
+
+		$max_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->users}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPressVIPMinimum.Variables.RestrictedVariables.user_meta__wpdb__users
+		$id     = $max_id + 1000;
+
+		$this->assertFalse( get_user_by( 'id', $id ) );
+
+		return $id;
+	}
+
+	/**
+	 * Verify that a caller without the capability gets a plain `false` for a
+	 * missing user ID, identical to the response for an existing user, so the
+	 * helper cannot be used to probe which user IDs exist.
+	 *
+	 * This locks in the capability-before-existence check order.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_rest_api_check_edit_capability_and_user_exists_does_not_reveal_missing_users() {
+		$subscriber = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		$other_user = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		$missing_id = $this->get_missing_user_id();
+
+		wp_set_current_user( $subscriber->ID );
+
+		$missing_result  = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $missing_id );
+		$existing_result = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $other_user->ID );
+
+		$this->assertNotWPError( $missing_result, 'A missing user ID must not produce a not-found error for an unauthorized caller.' );
+		$this->assertFalse( $missing_result );
+		$this->assertSame( $existing_result, $missing_result, 'Missing and existing user IDs are indistinguishable to an unauthorized caller.' );
+
+		// The full REST permission check inherits the same behavior.
+		$this->assertFalse( Two_Factor_Core::rest_api_can_edit_user_and_update_two_factor_options( $missing_id ) );
+	}
+
+	/**
+	 * Verify that a caller who can edit users gets a 404 not-found error for a
+	 * missing user ID.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_rest_api_check_edit_capability_and_user_exists_reports_missing_user_to_admin() {
+		$admin = self::factory()->user->create_and_get( array( 'role' => 'administrator' ) );
+
+		// On multisite, `edit_users` is reserved for network super admins.
+		if ( is_multisite() ) {
+			grant_super_admin( $admin->ID );
+		}
+
+		wp_set_current_user( $admin->ID );
+
+		$result = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $this->get_missing_user_id() );
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'rest_user_invalid_id', $result->get_error_code() );
+		$this->assertSame( array( 'status' => 404 ), $result->get_error_data() );
+	}
+
+	/**
+	 * Verify that the helper allows editing an existing user the caller can edit,
+	 * without applying the `two_factor_rest_api_can_edit_user` filter.
+	 *
+	 * @ticket 937
+	 * @covers Two_Factor_Core::rest_api_check_edit_capability_and_user_exists
+	 */
+	public function test_rest_api_check_edit_capability_and_user_exists_allows_existing_user_without_filter() {
+		$user = self::factory()->user->create_and_get( array( 'role' => 'subscriber' ) );
+		wp_set_current_user( $user->ID );
+
+		add_filter( 'two_factor_rest_api_can_edit_user', '__return_false' );
+		$result = Two_Factor_Core::rest_api_check_edit_capability_and_user_exists( $user->ID );
+		remove_filter( 'two_factor_rest_api_can_edit_user', '__return_false' );
+
+		$this->assertTrue( $result );
+	}
+
+	/**
 	 * Verify filter_manage_users_columns() adds the two-factor column.
 	 *
 	 * @covers Two_Factor_Core::filter_manage_users_columns
@@ -4373,5 +4742,663 @@ class Test_ClassTwoFactorCore extends WP_UnitTestCase {
 		$this->assertStringContainsString( '<a', $first );
 		$this->assertStringContainsString( 'Settings', $first );
 		$this->assertStringContainsString( 'options-general.php', $first );
+	}
+
+	/**
+	 * Create a user with every Two Factor record in place.
+	 *
+	 * Returns the user along with the sensitive strings that must never
+	 * show up in an export.
+	 *
+	 * @return array
+	 */
+	private function get_fully_configured_user() {
+		$user = self::factory()->user->create_and_get();
+
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Totp', 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ) );
+		update_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, 'Two_Factor_Totp' );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 3 );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, time() - 100 );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_META_NONCE_KEY, 'login-nonce' );
+		update_user_meta( $user->ID, Two_Factor_Core::USER_PASSWORD_WAS_RESET_KEY, true );
+
+		$totp = Two_Factor_Totp::get_instance();
+		$totp->set_user_totp_key( $user->ID, Two_Factor_Totp::generate_key() );
+		update_user_meta( $user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, time() - 50 );
+
+		$email        = Two_Factor_Email::get_instance();
+		$token        = $email->generate_token( $user->ID );
+		$token_hashed = get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY, true );
+
+		$codes        = Two_Factor_Backup_Codes::get_instance()->generate_codes( $user );
+		$codes_hashed = (array) get_user_meta( $user->ID, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY, true );
+
+		$sensitive = array_merge(
+			array( $totp->get_user_totp_key( $user->ID ), $token, $token_hashed ),
+			$codes,
+			$codes_hashed
+		);
+
+		return array(
+			'user'      => $user,
+			'sensitive' => array_filter( $sensitive ),
+		);
+	}
+
+	/**
+	 * Verify the personal data exporter and eraser are registered.
+	 *
+	 * @covers Two_Factor_Core::add_hooks
+	 */
+	public function test_add_hooks_privacy_filters() {
+		Two_Factor_Core::add_hooks( new Two_Factor_Compat() );
+
+		$this->assertGreaterThan(
+			0,
+			has_filter(
+				'wp_privacy_personal_data_exporters',
+				array( 'Two_Factor_Core', 'register_personal_data_exporter' )
+			)
+		);
+		$this->assertGreaterThan(
+			0,
+			has_filter(
+				'wp_privacy_personal_data_erasers',
+				array( 'Two_Factor_Core', 'register_personal_data_eraser' )
+			)
+		);
+	}
+
+	/**
+	 * Verify the exporter registration adds the plugin entry.
+	 *
+	 * @covers Two_Factor_Core::register_personal_data_exporter
+	 */
+	public function test_register_personal_data_exporter() {
+		$exporters = Two_Factor_Core::register_personal_data_exporter( array() );
+
+		$this->assertArrayHasKey( 'two-factor', $exporters );
+		$this->assertSame( array( 'Two_Factor_Core', 'personal_data_exporter' ), $exporters['two-factor']['callback'] );
+		$this->assertNotEmpty( $exporters['two-factor']['exporter_friendly_name'] );
+	}
+
+	/**
+	 * Verify the exporter returns nothing for an unknown email address.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_unknown_email() {
+		$response = Two_Factor_Core::personal_data_exporter( 'nobody@example.com' );
+
+		$this->assertSame( array(), $response['data'] );
+		$this->assertTrue( $response['done'] );
+	}
+
+	/**
+	 * Verify the exporter returns nothing for a user without Two Factor data.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_user_without_two_factor() {
+		$user     = self::factory()->user->create_and_get();
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$this->assertSame( array(), $response['data'] );
+		$this->assertTrue( $response['done'] );
+	}
+
+	/**
+	 * Verify the exporter includes the records kept by the core.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_includes_core_records() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$this->assertTrue( $response['done'] );
+		$this->assertSame( 'two-factor', $response['data'][0]['group_id'] );
+
+		$items = $response['data'][0]['data'];
+		$names = wp_list_pluck( $items, 'name' );
+
+		$this->assertContains( 'Enabled Two Factor methods', $names );
+		$this->assertContains( 'Primary Two Factor method', $names );
+		$this->assertContains( 'Failed Two Factor login attempts', $names );
+		$this->assertContains( 'Last failed Two Factor login', $names );
+		$this->assertContains( 'Password reset by Two Factor', $names );
+
+		$values = array_combine( $names, wp_list_pluck( $items, 'value' ) );
+		$this->assertSame( 'Authenticator App, Email, Recovery Codes', $values['Enabled Two Factor methods'] );
+		$this->assertSame( 'Authenticator App', $values['Primary Two Factor method'] );
+		$this->assertSame( '3', $values['Failed Two Factor login attempts'] );
+		$this->assertNotEmpty( $values['Last failed Two Factor login'] );
+		$this->assertNotEmpty( $values['Password reset by Two Factor'] );
+	}
+
+	/**
+	 * Verify the exporter shows the provider key for providers that no
+	 * longer exist.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_falls_back_to_provider_key() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email', 'Removed_Provider' ) );
+		update_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, 'Removed_Provider' );
+
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$items  = $response['data'][0]['data'];
+		$values = array_combine( wp_list_pluck( $items, 'name' ), wp_list_pluck( $items, 'value' ) );
+
+		$this->assertSame( 'Email, Removed_Provider', $values['Enabled Two Factor methods'] );
+		$this->assertSame( 'Removed_Provider', $values['Primary Two Factor method'] );
+	}
+
+	/**
+	 * Verify malformed provider meta does not stop the export.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_handles_malformed_provider_meta() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, array( 'Two_Factor_Email', array( 'Two_Factor_Totp' ) ) );
+		update_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, array( 'Two_Factor_Totp' ) );
+
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$items  = $response['data'][0]['data'];
+		$values = array_combine( wp_list_pluck( $items, 'name' ), wp_list_pluck( $items, 'value' ) );
+
+		$this->assertSame( 'Email, Unknown', $values['Enabled Two Factor methods'] );
+		$this->assertSame( 'Unknown', $values['Primary Two Factor method'] );
+	}
+
+	/**
+	 * Verify the exporter adds the Two Factor details to the sessions
+	 * exported by core.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_includes_session_data() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta(
+			$user->ID,
+			'session_tokens',
+			array(
+				'two-factor-session' => array(
+					'expiration'          => time() + HOUR_IN_SECONDS,
+					'login'               => time() - 100,
+					'two-factor-login'    => time() - 90,
+					'two-factor-provider' => 'Two_Factor_Totp',
+				),
+				'enabled-session'    => array(
+					'expiration'          => time() + HOUR_IN_SECONDS,
+					'login'               => time() - 80,
+					'two-factor-login'    => time() - 70,
+					'two-factor-provider' => '',
+				),
+				'password-session'   => array(
+					'expiration' => time() + HOUR_IN_SECONDS,
+					'login'      => time() - 50,
+				),
+			)
+		);
+
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$this->assertCount( 2, $response['data'] );
+
+		$item = $response['data'][0];
+		$this->assertSame( 'session-tokens', $item['group_id'] );
+		$this->assertSame( "session-tokens-{$user->ID}-two-factor-session", $item['item_id'] );
+
+		$values = array_combine( wp_list_pluck( $item['data'], 'name' ), wp_list_pluck( $item['data'], 'value' ) );
+		$this->assertNotEmpty( $values['Two Factor verified'] );
+		$this->assertSame( 'Authenticator App', $values['Two Factor method'] );
+
+		// The item ID must match core so both are merged into one session.
+		$core_export = wp_user_personal_data_exporter( $user->user_email );
+		$this->assertContains( $item['item_id'], wp_list_pluck( $core_export['data'], 'item_id' ) );
+
+		// A session where Two Factor was enabled has no method to show.
+		$enabled_item = $response['data'][1];
+		$this->assertSame( "session-tokens-{$user->ID}-enabled-session", $enabled_item['item_id'] );
+
+		$values = array_combine( wp_list_pluck( $enabled_item['data'], 'name' ), wp_list_pluck( $enabled_item['data'], 'value' ) );
+		$this->assertArrayNotHasKey( 'Two Factor verified', $values );
+		$this->assertNotEmpty( $values['Two Factor enabled'] );
+		$this->assertStringContainsString( 'enabled during this session', $values['Two Factor method'] );
+	}
+
+	/**
+	 * Verify the exporter includes the records kept by the providers.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_includes_provider_records() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$items = $response['data'][0]['data'];
+		$names = wp_list_pluck( $items, 'name' );
+
+		$this->assertContains( 'Authenticator app (TOTP)', $names );
+		$this->assertContains( 'Last successful TOTP verification', $names );
+		$this->assertContains( 'Email login code', $names );
+		$this->assertContains( 'Recovery codes', $names );
+
+		$values = array_combine( $names, wp_list_pluck( $items, 'value' ) );
+		$this->assertSame( 'Configured', $values['Authenticator app (TOTP)'] );
+		$this->assertNotEmpty( $values['Last successful TOTP verification'] );
+		$this->assertStringContainsString( 'was generated on', $values['Email login code'] );
+		$this->assertStringContainsString( '10 unused codes', $values['Recovery codes'] );
+	}
+
+	/**
+	 * Verify the export contains no secret, code or hash.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_does_not_leak_secrets() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$payload = wp_json_encode( $response, JSON_UNESCAPED_SLASHES );
+
+		foreach ( $setup['sensitive'] as $secret ) {
+			$this->assertStringNotContainsString( $secret, $payload );
+		}
+	}
+
+	/**
+	 * Verify the exporter includes providers that are disabled in the
+	 * site-wide settings.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_includes_site_disabled_providers() {
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+
+		$items = $response['data'][0]['data'];
+		$names = wp_list_pluck( $items, 'name' );
+
+		$this->assertContains( 'Authenticator app (TOTP)', $names );
+		$this->assertContains( 'Recovery codes', $names );
+	}
+
+	/**
+	 * Verify the exporter includes third-party providers that are disabled
+	 * in the site-wide settings, and keeps the site-wide filter in place.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_includes_site_disabled_third_party_providers() {
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		// Register a third-party provider before the site-wide filter runs.
+		$add_provider = static function ( $providers ) {
+			$providers['Two_Factor_Third_Party'] = '';
+			return $providers;
+		};
+		$map_class    = static function () {
+			return 'Two_Factor_Dummy';
+		};
+		add_filter( 'two_factor_providers', $add_provider, 5 );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Third_Party', $map_class );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, 'Two_Factor_Third_Party' );
+
+		$response = Two_Factor_Core::personal_data_exporter( $user->user_email );
+		$items    = wp_list_pluck( $response['data'][0]['data'], 'value', 'name' );
+
+		$this->assertSame( 'Dummy Method', $items['Primary Two Factor method'] );
+		$this->assertArrayNotHasKey( 'Two_Factor_Third_Party', Two_Factor_Core::get_providers() );
+
+		remove_filter( 'two_factor_providers', $add_provider, 5 );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Third_Party', $map_class );
+	}
+
+	/**
+	 * Verify the exporter skips a provider that has no export method.
+	 *
+	 * @covers Two_Factor_Core::personal_data_exporter
+	 */
+	public function test_personal_data_exporter_skips_provider_without_export_method() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+		};
+		$add_provider = static function ( $providers ) use ( $provider ) {
+			$providers['Two_Factor_Standalone'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+
+		$response = Two_Factor_Core::personal_data_exporter( self::factory()->user->create_and_get()->user_email );
+
+		$this->assertTrue( $response['done'] );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+	}
+
+	/**
+	 * Verify the eraser skips a provider that has no erasure methods.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_skips_provider_without_erasure_methods() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+		};
+		$add_provider = static function ( $providers ) use ( $provider ) {
+			$providers['Two_Factor_Standalone'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+
+		$response = Two_Factor_Core::personal_data_eraser( self::factory()->user->create_and_get()->user_email );
+
+		$this->assertTrue( $response['done'] );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Standalone', $map_class );
+	}
+
+	/**
+	 * Verify the eraser ignores key lists that are not arrays.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_ignores_non_array_key_lists() {
+		$provider     = new class() {
+			/**
+			 * Matches the provider singleton accessor.
+			 */
+			public static function get_instance() {
+				return new self();
+			}
+
+			/**
+			 * A broken override of the erasable keys.
+			 */
+			public static function privacy_eraser_user_meta_keys() {
+				return null;
+			}
+
+			/**
+			 * A broken override of the stored keys.
+			 */
+			public static function uninstall_user_meta_keys() {
+				return false;
+			}
+		};
+		$add_provider = static function ( $providers ) {
+			$providers['Two_Factor_Broken'] = '';
+			return $providers;
+		};
+		$map_class    = static function () use ( $provider ) {
+			return get_class( $provider );
+		};
+		add_filter( 'two_factor_providers', $add_provider );
+		add_filter( 'two_factor_provider_classname_Two_Factor_Broken', $map_class );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::USER_META_NONCE_KEY, 'nonce' );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		remove_filter( 'two_factor_providers', $add_provider );
+		remove_filter( 'two_factor_provider_classname_Two_Factor_Broken', $map_class );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertFalse( metadata_exists( 'user', $user->ID, Two_Factor_Core::USER_META_NONCE_KEY ) );
+	}
+
+	/**
+	 * Verify format_privacy_timestamp() handles empty and set timestamps.
+	 *
+	 * @covers Two_Factor_Core::format_privacy_timestamp
+	 */
+	public function test_format_privacy_timestamp() {
+		$this->assertSame( '', Two_Factor_Core::format_privacy_timestamp( '' ) );
+		$this->assertSame( '', Two_Factor_Core::format_privacy_timestamp( 0 ) );
+
+		$timestamp = time() - 100;
+		$formatted = Two_Factor_Core::format_privacy_timestamp( $timestamp );
+
+		$this->assertNotEmpty( $formatted );
+		$this->assertStringContainsString( gmdate( 'Y', $timestamp ), $formatted );
+	}
+
+	/**
+	 * Verify the eraser registration adds the plugin entry.
+	 *
+	 * @covers Two_Factor_Core::register_personal_data_eraser
+	 */
+	public function test_register_personal_data_eraser() {
+		$erasers = Two_Factor_Core::register_personal_data_eraser( array() );
+
+		$this->assertArrayHasKey( 'two-factor', $erasers );
+		$this->assertSame( array( 'Two_Factor_Core', 'personal_data_eraser' ), $erasers['two-factor']['callback'] );
+		$this->assertNotEmpty( $erasers['two-factor']['eraser_friendly_name'] );
+	}
+
+	/**
+	 * Verify the eraser does nothing for an unknown email address.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_unknown_email() {
+		$response = Two_Factor_Core::personal_data_eraser( 'nobody@example.com' );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertFalse( $response['items_retained'] );
+		$this->assertSame( array(), $response['messages'] );
+		$this->assertTrue( $response['done'] );
+	}
+
+	/**
+	 * Verify the eraser does nothing for a user without Two Factor data.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_user_without_two_factor() {
+		$user     = self::factory()->user->create_and_get();
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertFalse( $response['items_retained'] );
+		$this->assertTrue( $response['done'] );
+	}
+
+	/**
+	 * Verify the eraser removes the short-lived records, including the
+	 * pending email code. The TOTP replay timestamp is not removed, it
+	 * still blocks reuse of the most recent code.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_removes_short_lived_records() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertTrue( $response['done'] );
+
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Core::USER_META_NONCE_KEY, true ) );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY, true ) );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY_TIMESTAMP, true ) );
+
+		// The TOTP replay timestamp is retained to keep blocking code reuse.
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify the eraser keeps the credentials so the account stays protected.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_keeps_credentials() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertSame(
+			array( 'Two_Factor_Totp', 'Two_Factor_Email', 'Two_Factor_Backup_Codes' ),
+			get_user_meta( $user->ID, Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY, true )
+		);
+		$this->assertSame( 'Two_Factor_Totp', get_user_meta( $user->ID, Two_Factor_Core::PROVIDER_USER_META_KEY, true ) );
+		$this->assertNotEmpty( Two_Factor_Totp::get_instance()->get_user_totp_key( $user->ID ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Totp::LAST_SUCCESSFUL_LOGIN_META_KEY, true ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Backup_Codes::BACKUP_CODES_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify the eraser keeps the login protection records, so an erasure
+	 * request cannot reset the brute force backoff or the forced password reset.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_keeps_login_protection_records() {
+		$setup = $this->get_fully_configured_user();
+		$user  = $setup['user'];
+		Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertEquals( 3, get_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, true ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Core::USER_RATE_LIMIT_KEY, true ) );
+		$this->assertNotEmpty( get_user_meta( $user->ID, Two_Factor_Core::USER_PASSWORD_WAS_RESET_KEY, true ) );
+	}
+
+	/**
+	 * Verify the login protection records alone are reported as retained.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_reports_retained_login_protection_records() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY, 2 );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertTrue( $response['items_retained'] );
+		$this->assertStringContainsString( 'login protection records', $response['messages'][0] );
+	}
+
+	/**
+	 * Verify the Two Factor details of a session are reported as retained.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_reports_retained_session_details() {
+		$user = self::factory()->user->create_and_get();
+		update_user_meta(
+			$user->ID,
+			'session_tokens',
+			array(
+				'two-factor-session' => array(
+					'expiration'          => time() + HOUR_IN_SECONDS,
+					'two-factor-login'    => time() - 90,
+					'two-factor-provider' => 'Two_Factor_Totp',
+				),
+			)
+		);
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertFalse( $response['items_removed'] );
+		$this->assertTrue( $response['items_retained'] );
+		$this->assertStringContainsString( 'session details', $response['messages'][0] );
+	}
+
+	/**
+	 * Verify the eraser reports the retained credentials through a message.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_reports_retained_credentials() {
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertTrue( $response['items_retained'] );
+		$this->assertNotEmpty( $response['messages'] );
+		$this->assertStringContainsString( 'Two Factor', $response['messages'][0] );
+	}
+
+	/**
+	 * Verify the eraser processes the keys of providers that are disabled
+	 * in the site-wide settings.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_covers_site_disabled_providers() {
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Backup_Codes' ) );
+
+		$setup    = $this->get_fully_configured_user();
+		$user     = $setup['user'];
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Email::TOKEN_META_KEY, true ) );
+	}
+
+	/**
+	 * Verify the eraser processes the keys of a custom provider that is
+	 * registered before the site-wide setting filter and disabled there.
+	 *
+	 * @covers Two_Factor_Core::personal_data_eraser
+	 */
+	public function test_personal_data_eraser_covers_site_disabled_custom_providers() {
+		require_once __DIR__ . '/class-two-factor-privacy-provider.php';
+
+		$register_provider = function ( $providers ) {
+			$providers['Two_Factor_Privacy_Provider'] = __DIR__ . '/class-two-factor-privacy-provider.php';
+			return $providers;
+		};
+		add_filter( 'two_factor_providers', $register_provider, 5 );
+		update_option( Two_Factor_Core::ENABLED_PROVIDERS_OPTION_KEY, array( 'Two_Factor_Email' ) );
+
+		$this->assertArrayNotHasKey( 'Two_Factor_Privacy_Provider', Two_Factor_Core::get_providers() );
+
+		$user = self::factory()->user->create_and_get();
+		update_user_meta( $user->ID, Two_Factor_Privacy_Provider::TOKEN_META_KEY, 'token' );
+
+		$response = Two_Factor_Core::personal_data_eraser( $user->user_email );
+
+		remove_filter( 'two_factor_providers', $register_provider, 5 );
+
+		$this->assertTrue( $response['items_removed'] );
+		$this->assertEmpty( get_user_meta( $user->ID, Two_Factor_Privacy_Provider::TOKEN_META_KEY, true ) );
+		$this->assertNotFalse( has_filter( 'two_factor_providers', 'two_factor_filter_enabled_providers' ) );
 	}
 }
